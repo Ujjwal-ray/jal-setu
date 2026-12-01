@@ -1,0 +1,2 @@
+# These files run on the Linux server: always Linux line endings, even when edited on Windows
+* text eol=lf
