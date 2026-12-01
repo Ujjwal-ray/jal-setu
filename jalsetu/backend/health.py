@@ -1,16 +1,15 @@
 """Is the server healthy? /api/health answers uptime monitors (services outside that check the site every few
 minutes and alert someone when it stops answering). /api/admin/health gives the admin the details: the database,
-disk space, recent crashes, the SMS budget and risky settings. record_error() remembers each crash for that page."""
+disk space, recent crashes, the email budget and risky settings. record_error() remembers each crash for that page."""
 import os
 import shutil
 import sqlite3
 import time
 
 from flask import Blueprint, current_app, jsonify, request
-from werkzeug.security import check_password_hash
 
-from . import db
-from .auth import auth, texts_sent_today
+from . import db, mail
+from .auth import auth, emails_sent_today, uses_demo_password
 
 bp = Blueprint("health", __name__)
 
@@ -89,31 +88,47 @@ def admin_health():
     else:
         add("ok", "Crashes", "No request crashed in the last 24 hours")
 
-    admin = db.query("SELECT password_hash FROM users WHERE phone = 'admin'", one=True)
-    if admin and check_password_hash(admin["password_hash"], "admin123"):
-        add("bad", "Admin password", "The demo password admin123 still works, and it's shown on the sign-in screen. "
-            "Change it on the server: flask --app app reset-password admin")
+    stuck = [u["phone"] for u in db.query("SELECT phone, role, password_hash FROM users WHERE role = 'admin'")
+             if uses_demo_password(u)]
+    if stuck:
+        add("warn", "Admin password", f"{', '.join(stuck)} still {'has' if len(stuck) == 1 else 'have'} the old demo "
+            f"password admin123, so {'it' if len(stuck) == 1 else 'they'} can't sign in. Set a new one on the server: "
+            f"python -m flask --app app reset-password {stuck[0]}")
     else:
-        add("ok", "Admin password", "The demo admin password no longer works")
+        add("ok", "Admin password", "No admin account has the old demo password")
+
+    # the demo customer, the 5 demo suppliers (db.py DEMO_SUPPLIERS) and their passwords are written in the code
+    demo = db.query("SELECT COUNT(*) n FROM users WHERE phone = '9000000001' OR phone LIKE '900000010_'", one=True)["n"]
+    if demo:
+        add("info", "Demo data", f"{demo} demo accounts with passwords written in the code, and their pretend shops in "
+            "Kolkata, are in this database. Fine on your own computer. Online, anyone could sign in as a demo shop and "
+            "see real customers' orders: start the live site with a new database and JALSETU_SEED=0, then add an admin "
+            "with: python -m flask --app app create-admin LOGIN")
 
     if current_app.debug:
         add("bad", "Debug mode", "On (JALSETU_DEBUG=1). When something breaks it shows the code's inner workings to "
             "whoever is looking. Never use it on a public server")
 
-    if cfg["SMS_PROVIDER"] == "console":
-        add("warn", "Text messages", "No SMS service is connected: codes only appear in the server's terminal, "
-            "so people don't receive them (backend/sms.py, JALSETU_SMS)")
+    mail_missing = mail.missing_settings(cfg)
+    if mail_missing:
+        add("bad", "Email codes", "Codes can't be emailed, so nobody can sign up or reset a password: "
+            + "; ".join(mail_missing) + " (see backend/mail.py)")
+    elif cfg["MAIL_PROVIDER"] == "console":
+        add("warn", "Email codes", "No email account is connected: codes only appear in the server's terminal, so "
+            "people don't receive them. Set JALSETU_MAIL=smtp, SMTP_USER and SMTP_PASSWORD (backend/mail.py)")
     else:
-        add("ok", "Text messages", f"Sent through {cfg['SMS_PROVIDER']}")
+        add("ok", "Email codes", f"Sent from {mail.masked(cfg['MAIL_FROM'] or cfg['SMTP_USER'])} through "
+            f"{cfg['SMTP_HOST']}. If people say no code arrives, ask them to look in Spam, then check the server log")
 
-    sent = texts_sent_today()
-    limit = cfg["SMS_DAILY_LIMIT"]
+    sent = emails_sent_today()
+    limit = cfg["EMAIL_DAILY_LIMIT"]
     level = "bad" if sent >= limit else "warn" if sent >= 0.8 * limit else "ok"
-    add(level, "SMS budget", f"{sent} of {limit} texts used in the last 24 hours"
+    add(level, "Email budget", f"{sent} of {limit} code emails used in the last 24 hours"
         + (". New codes are refused until older ones pass 24 hours" if level == "bad" else ""))
 
-    if not cfg["VERIFY_PHONES"]:
-        add("warn", "Phone check at sign-up", "Off (JALSETU_VERIFY_PHONES=0): people can sign up with any number")
+    if not cfg["VERIFY_EMAILS"]:
+        add("warn", "Email check at sign-up", "Off (JALSETU_VERIFY_EMAILS=0): people can sign up without a code, "
+            "with any email address")
 
     how = cfg["PAYMENTS"]
     if how == "off":
