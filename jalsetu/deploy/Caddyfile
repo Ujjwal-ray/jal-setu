@@ -1,0 +1,22 @@
+# JalSetu on the live server. setup.sh copies this to /etc/caddy/Caddyfile with __DOMAIN__ replaced by your domain.
+# Caddy gets the HTTPS certificate (the padlock) and renews it by itself, once the domain points at this server.
+# It also names each visitor to the backend in an X-Forwarded-For header (JALSETU_PROXIES=1, see serve.py).
+
+__DOMAIN__ {
+	encode zstd gzip
+
+	# the Python backend (serve.py, port 5000) answers /api/* itself
+	handle /api/* {
+		reverse_proxy 127.0.0.1:5000
+	}
+
+	# everything else is the Next.js website (port 3000)
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+
+# www.yourdomain goes to the same site, without www
+www.__DOMAIN__ {
+	redir https://__DOMAIN__{uri} permanent
+}
