@@ -1,0 +1,24 @@
+# JalSetu's website: the Next.js app, built by setup.sh / update.sh. setup.sh installs this in /etc/systemd/system/.
+#   sudo systemctl status jalsetu-frontend
+#   sudo journalctl -u jalsetu-frontend -n 50
+[Unit]
+Description=JalSetu website (Next.js)
+After=network.target jalsetu-backend.service
+
+[Service]
+User=jalsetu
+Group=jalsetu
+WorkingDirectory=/opt/jalsetu/app/jalsetu/frontend
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
+Restart=always
+RestartSec=3
+# safety: the service may only write its own build folder (its cache), and can't gain more rights
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/jalsetu/app/jalsetu/frontend/.next
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
