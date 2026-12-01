@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Supplier } from "@/lib/api";
+import { api, ApiError, type PaymentsInfo, type Supplier } from "@/lib/api";
 import { canOrder, km, rupee } from "@/lib/format";
 import { useApp } from "./AppProvider";
 import { Icon } from "./Icons";
@@ -18,11 +18,14 @@ export default function RequestForm({
   selectedId,
   onSelect,
   locLabel,
+  onStale,
 }: {
   suppliers: Supplier[];
   selectedId: number | null;
   onSelect: (id: number) => void;
   locLabel: string;
+  /** the shop changed since the list was loaded (new price, closed, out of stock): load the list again */
+  onStale: () => void;
 }) {
   const { user, openAuth, toast } = useApp();
   const [phone, setPhone] = useState("");
@@ -44,9 +47,25 @@ export default function RequestForm({
     }
   }, [user]);
 
+  // JalSetu's commission per jar, added to the bill (the server decides it: backend/payments.py).
+  // null until it's known: then no total is shown, rather than one that leaves the fee out.
+  const [feePerJar, setFeePerJar] = useState<number | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const ask = (triesLeft: number) =>
+      api<PaymentsInfo>("/payments/info")
+        .then((i) => alive && setFeePerJar(i.fee_per_jar))
+        .catch(() => alive && triesLeft > 0 && setTimeout(() => ask(triesLeft - 1), 5000));
+    void ask(3);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const open = useMemo(() => suppliers.filter(canOrder), [suppliers]); // open today and in stock
   const sup = open.find((s) => s.id === selectedId) || open[0];
-  const total = sup ? (sup.price || 0) * qty + (sup.delivery_charge || 0) : 0;
+  const fee = (feePerJar ?? 0) * qty;
+  const total = sup ? (sup.price || 0) * qty + (sup.delivery_charge || 0) + fee : 0;
 
   async function send() {
     if (!sup) return;
@@ -55,13 +74,16 @@ export default function RequestForm({
     try {
       const r = await api<{ id: number }>("/orders", {
         method: "POST",
-        body: { supplier_id: sup.id, qty, address, phone, email, slot: [date, time].filter(Boolean).join(" ") },
+        // the prices this form showed: if the shop changed them meanwhile, the server says so instead of billing more
+        body: { supplier_id: sup.id, qty, address, phone, email, slot: [date, time].filter(Boolean).join(" "),
+                expect_price: sup.price, expect_delivery: sup.delivery_charge || 0 },
       });
       setDone({ id: r.id, name: sup.business_name });
       toast("Request sent to " + sup.business_name);
       document.getElementById("order")?.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (e) {
       setErr((e as Error).message);
+      if (e instanceof ApiError && e.status === 409) onStale(); // show the shop's new price, or that it closed
     } finally {
       setBusy(false);
     }
@@ -142,7 +164,14 @@ export default function RequestForm({
 
           {sup && (
             <p className="wf-total" aria-live="polite">
-              {qty} × {rupee(sup.price)} {sup.delivery_charge ? `+ ${rupee(sup.delivery_charge)} delivery` : "· free delivery"} = <b>{rupee(total)}</b>
+              {qty} × {rupee(sup.price)} {sup.delivery_charge ? `+ ${rupee(sup.delivery_charge)} delivery` : "· free delivery"}
+              {feePerJar === null ? (
+                " + JalSetu's fee per jar"
+              ) : (
+                <>
+                  {fee > 0 && ` + ${rupee(fee)} JalSetu fee`} = <b>{rupee(total)}</b>
+                </>
+              )}
             </p>
           )}
           {err && <p className="form-err" role="alert">{err}</p>}
