@@ -15,6 +15,10 @@ node_modules/
 .next/
 *.tsbuildinfo
 
+# The Supabase CLI's own scratch files (tools/supabase.mjs deploy)
+.temp/
+.branches/
+
 # Local env files and OS clutter
 .env
 .env.local
