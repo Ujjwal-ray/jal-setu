@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type SupplierDetail } from "@/lib/api";
-import { canOrder, clockText, deliveryText, km, rupee, stockText, tel, when, whatsapp } from "@/lib/format";
+import { canOrder, clockText, dateText, deliveryText, km, rupee, stockText, tel, timeOfDay, waterText, when, whatsapp } from "@/lib/format";
 import { Icon } from "./Icons";
 import Modal from "./Modal";
 import RoundButton from "./RoundButton";
@@ -40,6 +40,7 @@ export default function SupplierModal({
             <h2 className="slide-name">
               {s.business_name}
               <span className="verified"><Icon.check width={16} height={16} /> Verified</span>
+              {!!s.wholesaler && <span className="wholesale">Wholesaler</span>}
             </h2>
             <p className="slide-price">
               {rupee(s.price)}
@@ -49,10 +50,14 @@ export default function SupplierModal({
               <li><span className="drop-badge drop-badge--sm"><Icon.drop /></span>{deliveryText(s)}{distance != null && ` · ${km(distance)} from you`}</li>
               <li><span className="drop-badge drop-badge--sm"><Icon.drop /></span>Serves {s.service_area || "nearby areas"}</li>
               <li><span className="drop-badge drop-badge--sm"><Icon.drop /></span>{s.address || "Address on request"}</li>
+              {s.visited && !!s.shop_found && (
+                <li><span className="drop-badge drop-badge--sm"><Icon.drop /></span>Shop visited by JalSetu on {dateText(s.visited)}: {waterText(s)}</li>
+              )}
               <li>
                 <span className="drop-badge drop-badge--sm"><Icon.drop /></span>
                 <span className={canOrder(s) ? "ok" : "bad"}>{stockText(s)}</span>
                 {s.open_since ? ` · open since ${clockText(s.open_since)}` : " · you can order once the owner opens the shop"}
+                {s.closes_at != null && ` · usually closes at ${timeOfDay(s.closes_at)}`}
               </li>
             </ul>
             <div className="slide-actions">
