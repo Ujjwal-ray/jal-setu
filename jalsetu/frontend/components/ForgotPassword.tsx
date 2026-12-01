@@ -5,11 +5,11 @@ import { api, type User } from "@/lib/api";
 import { phoneText, SUPPORT_PHONES, tel } from "@/lib/format";
 import RoundButton from "./RoundButton";
 
-/** Tap-to-call support numbers, for anyone whose SMS doesn't arrive. */
+/** Tap-to-call support numbers, for anyone whose email doesn't arrive (or whose account has no email address). */
 function SupportHint() {
   return (
     <p className="demo-hint support-hint">
-      Can&apos;t get the SMS? Call JalSetu support on{" "}
+      Can&apos;t get the email? Call JalSetu support on{" "}
       {SUPPORT_PHONES.map((n, i) => (
         <span key={n}>
           {i > 0 && " or "}
@@ -22,7 +22,7 @@ function SupportHint() {
 }
 
 /**
- * "Forgot password?" inside the sign-in modal. Step 1 texts a 6-digit code to the account's phone;
+ * "Forgot password?" inside the sign-in modal. Step 1 emails a 6-digit code to the account's email address;
  * step 2 takes that code (or one an admin read out) and a new password, then signs the person in.
  */
 export default function ForgotPassword({
@@ -57,9 +57,9 @@ export default function ForgotPassword({
 
   const sendCode = () =>
     attempt(async () => {
-      const r = await api<{ delivery: "sms" | "console" }>("/password/forgot", { method: "POST", body: { phone } });
+      const r = await api<{ delivery: "email" | "console"; sent_to: string }>("/password/forgot", { method: "POST", body: { phone } });
       setTestMode(r.delivery === "console");
-      setSentTo(phone.trim());
+      setSentTo(r.sent_to); // the account's email address, half hidden: ja•••@gmail.com
       setCode("");
       setStep("code");
     });
@@ -80,7 +80,7 @@ export default function ForgotPassword({
     return (
       <form className="water-form water-form--modal" onSubmit={(e) => { e.preventDefault(); void sendCode(); }}>
         <h2 className="modal-title">Reset your password</h2>
-        <p className="modal-note">Enter the mobile number you signed up with. We&apos;ll text you a 6-digit code.</p>
+        <p className="modal-note">Enter the mobile number you sign in with. We&apos;ll email a 6-digit code to the email address on your account.</p>
         <label className="wf-label" htmlFor="fp-phone">Phone number</label>
         <input id="fp-phone" className="wf-input" value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" autoComplete="username" placeholder="10-digit mobile" required />
         {err && <p className="form-err" role="alert">{err}</p>}
@@ -100,10 +100,12 @@ export default function ForgotPassword({
     <form className="water-form water-form--modal" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <h2 className="modal-title">Choose a new password</h2>
       <p className="modal-note">
-        {sentTo ? `We sent a 6-digit code to ${sentTo}. It works for 15 minutes.` : "Enter the code JalSetu support gave you. It works for 15 minutes."}
+        {sentTo
+          ? `We emailed a 6-digit code to ${sentTo}. It works for 15 minutes. Can't see it? Look in your Spam folder.`
+          : "Enter the code JalSetu support gave you. It works for 15 minutes."}
       </p>
       {testMode && (
-        <p className="demo-hint">Test mode: no SMS service is connected yet, so the code is printed in the terminal running the JalSetu backend.</p>
+        <p className="demo-hint">Test mode: no email account is connected yet, so the code is printed in the terminal running the JalSetu backend.</p>
       )}
       {!sentTo && (
         <>
