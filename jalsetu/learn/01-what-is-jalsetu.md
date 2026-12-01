@@ -27,13 +27,21 @@ Every account has a **role**. The role decides what that person may see and do.
 | Supplier | `"supplier"` | Edit their listing (price, stock, map pin), accept/reject requests, mark them delivered | `/supplier` |
 | Admin | `"admin"` | Verify suppliers, see live numbers, resolve problem reports, help people reset passwords | `/admin` |
 
-Demo accounts (they exist after the first run):
+Demo accounts (they exist after the first run on your own computer):
 
 | Role | Phone / login | Password |
 |------|---------------|----------|
 | Customer | `9000000001` | `demo123` |
 | Supplier | `9000000100` | `supplier123` |
-| Admin | `admin` | `admin123` |
+| Admin | `admin` | a **random** password, printed once in the backend's terminal when the database is first created |
+
+Why is the admin's password random? It used to be `admin123`, written right here and in the code on GitHub, and
+even shown on the sign-in screen. Anyone could have signed in as admin. Now the backend refuses `admin123` for any
+admin account. If you forget the admin password, set a new one in a terminal in the `jalsetu` folder:
+`python -m flask --app app reset-password admin` (or with whatever login your admin uses).
+
+The customer and supplier demo logins are only shown on the sign-in screen when the site runs on your own
+computer, and the live site starts with no demo accounts at all (`JALSETU_SEED=0`, see `deploy/README.md`).
 
 ## 3. The three big parts of a web app
 
