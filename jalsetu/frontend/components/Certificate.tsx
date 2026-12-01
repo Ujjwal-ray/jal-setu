@@ -1,5 +1,5 @@
 import type { Supplier } from "@/lib/api";
-import { certNo, rupee } from "@/lib/format";
+import { certNo, dateText, rupee, waterText } from "@/lib/format";
 import { Icon } from "./Icons";
 
 /** A JalSetu verification "certificate" rendered from live supplier data. */
@@ -20,7 +20,7 @@ export default function Certificate({ s, zoom = true }: { s: Supplier; zoom?: bo
         </div>
         <dl className="cert-fields">
           <dt>Supplier</dt>
-          <dd>{s.business_name}</dd>
+          <dd>{s.business_name}{s.wholesaler ? " · Wholesaler" : ""}</dd>
           <dt>Address</dt>
           <dd>{s.address || "—"}</dd>
           <dt>Service area</dt>
@@ -31,10 +31,19 @@ export default function Certificate({ s, zoom = true }: { s: Supplier; zoom?: bo
           </dd>
           <dt>Rating</dt>
           <dd>{s.rating ? `★ ${s.rating} (${s.review_count})` : "Not rated yet"}</dd>
+          {s.visited && (
+            <>
+              <dt>Inspected</dt>
+              <dd>{dateText(s.visited)} · {s.shop_found ? waterText(s) : "shop not found"}</dd>
+            </>
+          )}
         </dl>
-        <div className="cert-lines" aria-hidden="true">
-          <i /><i /><i /><i />
-        </div>
+        {/* decorative lines; the certificate has a fixed shape, so they make room for the inspection line */}
+        {!s.visited && (
+          <div className="cert-lines" aria-hidden="true">
+            <i /><i /><i /><i />
+          </div>
+        )}
         <div className="cert-foot">
           <svg viewBox="0 0 90 30" width="78" height="26" aria-hidden="true">
             <path d="M3 22c8-14 12-14 10-2s6-10 10-8-2 12 4 8 6-12 12-10 2 10 8 8 10-8 16-6 8 4 18 0" fill="none" stroke="#1d4f9a" strokeWidth="1.6" strokeLinecap="round" />
