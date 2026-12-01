@@ -44,7 +44,7 @@ downloads them. (`pip` is Python's package installer.) Flask brings its helpers 
  5      flask --app app reset-password LOGIN -> set a new password for any account (admins included)
  6
  7  Environment: JALSETU_DB (database file), JALSETU_SEED=0 (no demo data), HOST, PORT, JALSETU_DEBUG=1,
- 8  JALSETU_SMS (how reset codes are texted; default "console" prints them here, see backend/sms.py).
+ 8  JALSETU_SMS (how phone codes are texted: "console", the default, prints them here; "fast2sms" texts them).
  9  """
 10  import os
 11
@@ -113,10 +113,15 @@ def create_app(config=None):
         SEED_DEMO=os.environ.get("JALSETU_SEED", "1") != "0",  # demo accounts + suppliers in an empty database
         TOKEN_TTL=30 * 24 * 3600,                               # sign-in lasts 30 days
         MAX_CONTENT_LENGTH=64 * 1024,
-        SMS_PROVIDER=os.environ.get("JALSETU_SMS", "console"),  # see sms.py
+        SMS_PROVIDER=os.environ.get("JALSETU_SMS", "console"),  # console, fast2sms or fast2sms_dlt: see sms.py
+        FAST2SMS_API_KEY=os.environ.get("FAST2SMS_API_KEY", ""),
+        ...
     )
     app.config.update(config or {})
 ```
+
+(The real file has more settings, at the `...`: payments, proxies, the SMS budget. Each has a comment saying what
+it does.)
 
 A function that *builds and returns* the app is called an **app factory**. Tests can call it with different
 settings.
@@ -360,25 +365,52 @@ Result: distance in km "as the crow flies" (not by road).
 
 ## 6. `backend/sms.py`: sending text messages
 
+JalSetu texts a 6-digit code to prove someone holds a phone number (lesson 06). The setting `JALSETU_SMS` decides
+how those texts go out:
+
+| `JALSETU_SMS` | What happens |
+|---------------|--------------|
+| `console` (the default) | Nothing is texted. The message is **printed in the backend's terminal**, like `SMS to 9000000001: Your JalSetu code is 482913. ...`. Fine on your own computer. |
+| `fast2sms` | Texted through the Indian SMS company Fast2SMS, by its "Quick SMS" route. Needs `FAST2SMS_API_KEY`. No DLT registration of your own, but about ₹7 a text. |
+| `fast2sms_dlt` | Through Fast2SMS's cheaper DLT route, once your business, sender name (like `JALSET`) and message are registered on DLT. Also needs `FAST2SMS_SENDER_ID` and `FAST2SMS_TEMPLATE_ID`. |
+
+The function the rest of the backend calls:
+
 ```python
-def send(phone, message):
-    """Send `message` to a 10-digit Indian mobile number. Returns how it went out: "sms" or "console"."""
-    provider = current_app.config["SMS_PROVIDER"]
-    if provider == "console":
-        current_app.logger.warning("SMS to %s: %s", phone, message)
+def send_code(phone, code):
+    cfg = current_app.config
+    problem = missing_settings(cfg)
+    if problem:
+        current_app.logger.error("Can't text a code: missing settings ...")
+        raise SmsError("SMS settings are missing")
+    if cfg["SMS_PROVIDER"] == "console":
+        current_app.logger.warning("SMS to %s: %s", phone, CODE_TEXT.format(code=code))
         return "console"
-    raise RuntimeError(f"No SMS provider called {provider!r} is set up (JALSETU_SMS)")
+    try:
+        request_id = _fast2sms(phone, code, cfg)
+    except SmsError as e:
+        current_app.logger.error("SMS to %s not sent: %s", _masked(phone), e)
+        raise
+    current_app.logger.info("SMS code sent to %s (Fast2SMS request %s)", _masked(phone), request_id)
+    return "sms"
 ```
 
-Real SMS costs money and needs an account with an SMS company (and, in India, DLT registration). So for now:
+- `missing_settings(cfg)` checks that `JALSETU_SMS` is one of the three values above, and that the keys it needs
+  are filled in. If not, nothing is sent.
+- With `console`, the message goes to the log and the function returns `"console"`. The frontend then shows
+  "Test mode: … the code is printed in the terminal".
+- `_fast2sms(...)` sends one request to Fast2SMS's address, `https://www.fast2sms.com/dev/bulkV2`. The API key
+  travels in a header called `authorization`, not in the address, so it never ends up in a log. It waits at most
+  10 seconds.
+- **`SmsError`** is this file's own kind of error: "the text couldn't be sent". That happens with a missing
+  setting, when Fast2SMS refuses (an empty wallet, a wrong key), when it can't be reached, or when its answer
+  makes no sense. `raise` on its own passes the same error on after it has been written to the log. `auth.py`
+  catches it: the person sees "We couldn't text you a code just now", and the unsent code is deleted, so it
+  doesn't count toward their 3 codes an hour. (Before, any setting other than `console` crashed the request.)
+- `_masked(phone)` turns `9830011111` into `98xxxxxx11`: the log says which number, without keeping it whole.
+- Once real texts go out, **the code itself is never written to the log**. A log isn't a safe place for it.
 
-- With the setting `"console"` (the default), the "SMS" is just **printed in the backend's terminal** as a
-  warning line, e.g. `SMS to 9000000001: Your JalSetu code is 482913. ...`. It returns `"console"`, and the
-  frontend then shows "Test mode: … the code is printed in the terminal".
-- Any other setting raises an error, because no real provider is written yet.
-- `{provider!r}` prints the value with quotes, e.g. `'twilio'`.
-
-To connect a real SMS service later, a developer adds a branch here. Nothing else would need to change.
+Setting up a Fast2SMS account, step by step, is in the main README under *Phone codes*.
 
 ## 7. What happens when you type `python app.py`
 
@@ -407,7 +439,8 @@ To connect a real SMS service later, a developer adds a branch here. Nothing els
 1. `GET /api/orders`, because `orders.bp` is registered with `url_prefix="/api"` in `__init__.py`.
 2. Status 400 and the JSON `{"error": "Enter your name"}` (via the `ApiError` error handler).
 3. `"9000000001"`, and `None` (not a valid 10-digit Indian mobile number).
-4. No SMS provider is connected. `SMS_PROVIDER` defaults to `"console"`, so `sms.send` writes the message to the log.
+4. `JALSETU_SMS` is `"console"` unless you set it, so `sms.send_code` writes the message to the log instead of
+   texting it. With `JALSETU_SMS=fast2sms` and a Fast2SMS key, real texts go out.
 
 </details>
 
