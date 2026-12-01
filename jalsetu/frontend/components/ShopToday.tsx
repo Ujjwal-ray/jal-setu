@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, type ShopDay } from "@/lib/api";
-import { clockText } from "@/lib/format";
+import { clockText, timeOfDay } from "@/lib/format";
+
+/** Today at `minutes` after midnight, as Unix seconds (on an Indian phone, India time). */
+const todayAt = (minutes: number) => {
+  const d = new Date();
+  d.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
+  return d.getTime() / 1000;
+};
 import { usePoll } from "@/lib/usePoll";
 import { useApp } from "./AppProvider";
 import Modal from "./Modal";
@@ -14,7 +21,12 @@ const stock = (v: 0 | 1 | null) => (v ? "in stock" : "out of stock");
 /** On the supplier dashboard: open the shop when work starts and close it at the end of the day. Each time the
  *  supplier types their password and says whether they have jars in stock. Customers can only order while the
  *  shop is open; a shop left open closes by itself at midnight (backend/shop_hours.py). */
-export default function ShopToday({ verified, onStock }: { verified: boolean; onStock: (inStock: boolean) => void }) {
+export default function ShopToday({ verified, closesAt, onStock }: {
+  verified: boolean;
+  /** the usual closing time from the listing (minutes after midnight), so a just-saved change shows at once */
+  closesAt: number | null;
+  onStock: (inStock: boolean) => void;
+}) {
   const { toast } = useApp();
   const [day, setDay] = useState<ShopDay | null>(null);
   const [asking, setAsking] = useState<Action | null>(null);
@@ -37,7 +49,11 @@ export default function ShopToday({ verified, onStock }: { verified: boolean; on
     setDay(d);
     setAsking(null);
     onStock(inStock);
-    toast(action === "close" ? "Your shop is closed. Customers can't order until you open it again"
+    const down = d.turned_down ?? 0;
+    toast(action === "close"
+      ? down
+        ? `Your shop is closed. ${down} waiting ${down === 1 ? "request was" : "requests were"} turned down, so ${down === 1 ? "that customer" : "those customers"} can order elsewhere`
+        : "Your shop is closed. Customers can't order until you open it again"
       : inStock ? "Your shop is open. Customers can send you requests" : "Your shop is open, marked out of stock");
   }
 
@@ -51,12 +67,17 @@ export default function ShopToday({ verified, onStock }: { verified: boolean; on
         {day.open && now ? (
           <p>
             Open since <b>{clockText(now.opened)}</b>, {stock(now.open_stock)} when you opened. Customers can send you requests.
-            Close the shop when you finish for the day.
+            {closesAt != null && now.opened < todayAt(closesAt)
+              ? <> It closes by itself at <b>{timeOfDay(closesAt)}</b>, your usual closing time.</>
+              : " Close the shop when you finish for the day."}
           </p>
         ) : verified ? (
-          <p>Customers can see your shop, but they can&apos;t order until you open it. Open it each day when you start work.</p>
+          <p>
+            Customers can see your shop, but they can&apos;t order until you open it. Open it each day when you start work.
+            {closesAt != null && <> It closes by itself at {timeOfDay(closesAt)}.</>}
+          </p>
         ) : (
-          <p>You can open your shop once an admin has checked your Aadhaar and verified your listing.</p>
+          <p>You can open your shop once an admin has checked your Aadhaar, visited your shop and verified your listing.</p>
         )}
         {day.left_open_last_night && (
           <p className="shop-day-warn">Your shop was left open last night, so it closed by itself at midnight. Please close it each day when you finish.</p>
@@ -66,24 +87,34 @@ export default function ShopToday({ verified, onStock }: { verified: boolean; on
             {day.today.map((t) => (
               <li key={t.opened}>
                 Opened {clockText(t.opened)} ({stock(t.open_stock)})
-                {t.closed && <> · closed {clockText(t.closed)} ({stock(t.close_stock)})</>}
+                {t.closed && (
+                  <> · closed {clockText(t.closed)} ({t.closed_by === "schedule" ? "by itself, at your closing time"
+                    : t.closed_by === "auto" ? "by itself, at midnight" : stock(t.close_stock)})</>
+                )}
               </li>
             ))}
           </ul>
         )}
       </div>
       {(verified || day.open) && (
-        <button className={"pill " + (day.open ? "pill--danger" : "pill--ok")} onClick={() => setAsking(day.open ? "close" : "open")}>
+        <button
+          className={"pill " + (day.open ? "pill--danger" : "pill--ok")}
+          onClick={() => {
+            setAsking(day.open ? "close" : "open");
+            // the count of waiting requests is up to a minute old: fetch it again so the warning is right
+            if (day.open) void load(true);
+          }}
+        >
           {day.open ? "Close shop" : "Open shop"}
         </button>
       )}
-      {asking && <OpenClose action={asking} onClose={() => setAsking(null)} onDone={(d, inStock) => done(d, asking, inStock)} />}
+      {asking && <OpenClose action={asking} waiting={day.waiting} onClose={() => setAsking(null)} onDone={(d, inStock) => done(d, asking, inStock)} />}
     </section>
   );
 }
 
 /** Asks whether there are jars in stock, and for the password again, before opening or closing the shop. */
-function OpenClose({ action, onClose, onDone }: { action: Action; onClose: () => void; onDone: (d: ShopDay, inStock: boolean) => void }) {
+function OpenClose({ action, waiting, onClose, onDone }: { action: Action; waiting: number; onClose: () => void; onDone: (d: ShopDay, inStock: boolean) => void }) {
   const [inStock, setInStock] = useState<boolean | null>(null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -112,6 +143,13 @@ function OpenClose({ action, onClose, onDone }: { action: Action; onClose: () =>
         <p className="modal-note">
           {opening ? "Once it's open, customers can send you requests." : "Customers won't be able to order until you open again."}
         </p>
+        {!opening && waiting > 0 && (
+          <p className="shop-day-warn">
+            {waiting} {waiting === 1 ? "request is" : "requests are"} still waiting for your answer. Closing turns{" "}
+            {waiting === 1 ? "it" : "them"} down, so {waiting === 1 ? "that customer" : "those customers"} can order from another shop.
+            To deliver {waiting === 1 ? "it" : "them"} first, accept before you close.
+          </p>
+        )}
         <span className="wf-label" id="oc-stock">{opening ? "Do you have jars in stock right now?" : "Are any jars left in stock?"}</span>
         <div className="chips" role="radiogroup" aria-labelledby="oc-stock">
           {([true, false] as const).map((v) => (
