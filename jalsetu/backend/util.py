@@ -34,6 +34,7 @@ def text(data, key, limit):
 
 
 _REQUIRED = object()
+MAX_INT = 2**63 - 1  # the biggest whole number SQLite can store
 
 
 def number(data, key, label, default=_REQUIRED, lo=None, hi=None, integer=False):
@@ -46,10 +47,12 @@ def number(data, key, label, default=_REQUIRED, lo=None, hi=None, integer=False)
         if isinstance(value, bool):
             raise ValueError
         n = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: a JSON integer too long to be a float
         fail(f"{label} must be a number")
     if not math.isfinite(n) or (integer and n != int(n)):
         fail(f"{label} must be a whole number" if integer else f"{label} must be a number")
+    if integer and abs(n) > MAX_INT:  # SQLite can't store it: it would crash the request instead of failing nicely
+        fail(f"{label} is too big")
     if lo is not None and hi is not None and not lo <= n <= hi:
         fail(f"{label} must be between {lo:g} and {hi:g}")
     if lo is not None and n < lo:
@@ -60,13 +63,37 @@ def number(data, key, label, default=_REQUIRED, lo=None, hi=None, integer=False)
 
 
 def normalize_phone(raw):
-    """'+91 98300 11111' / '098300 11111' -> '9830011111'. None unless it is a 10-digit Indian mobile number."""
-    digits = re.sub(r"\D", "", str(raw or ""))
+    """'+91 98300 11111' / '098300 11111' -> '9830011111'. None unless it is a 10-digit Indian mobile number.
+    Only the digits 0-9 count: Python's \\d also matches other scripts' digits (१, ১, fullwidth １), which would make
+    one number look like several different ones and get around the per-number limits on codes and sign-ups."""
+    digits = re.sub(r"[^0-9]", "", str(raw or ""))
     if len(digits) == 12 and digits.startswith("91"):
         digits = digits[2:]
     elif len(digits) == 11 and digits.startswith("0"):
         digits = digits[1:]
-    return digits if re.fullmatch(r"[6-9]\d{9}", digits) else None
+    return digits if re.fullmatch(r"[6-9][0-9]{9}", digits) else None
+
+
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def normalize_email(raw):
+    """' Name@Gmail.com ' -> 'name@gmail.com'. None unless it looks like an email address (at most 120 characters,
+    no spaces or line breaks, so it is also safe to put in an email's To: line)."""
+    email = str(raw or "").strip().lower() if isinstance(raw, str) else ""
+    return email if len(email) <= 120 and EMAIL.fullmatch(email) else None
+
+
+def image_type(data):
+    """An uploaded picture's type, read from its first bytes (not from what the browser claims), or None if it
+    isn't a JPEG, PNG or WebP picture."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 def query_float(name):
