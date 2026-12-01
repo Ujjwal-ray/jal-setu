@@ -31,8 +31,26 @@ export const canOrder = (s: Pick<Supplier, "open_since" | "availability">) => !!
 export const stockText = (s: Pick<Supplier, "open_since" | "availability">) =>
   !s.open_since ? "Closed now" : s.availability ? "In stock now" : "Out of stock";
 
+/** 1795697138 -> "27 Nov 2026". */
+export const dateText = (ts: number) => new Date(ts * 1000).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+
+/** The latest visit found the shop and the water passed (backend/visits.py). */
+export const visitPassed = (s: Pick<Supplier, "visited" | "shop_found" | "water_ok">) => !!s.visited && !!s.shop_found && !!s.water_ok;
+
+/** "water OK, TDS 80 ppm", for the certificate and the admin. */
+export const waterText = (s: Pick<Supplier, "water_ok" | "tds">) =>
+  (s.water_ok ? "water OK" : "water failed") + (s.tds != null ? `, TDS ${s.tds} ppm` : "");
+
 /** 1795697138 -> "9:05 am" (India time on an Indian phone). */
 export const clockText = (ts: number) => new Date(ts * 1000).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+
+/** A time of day stored as minutes after midnight (a shop's usual closing time): 1260 -> "9:00 pm". */
+export const timeOfDay = (minutes: number) =>
+  new Date(2000, 0, 1, Math.floor(minutes / 60), minutes % 60).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+
+/** 1260 -> "21:00", for a time input; null -> "". */
+export const hhmm = (minutes: number | null | undefined) =>
+  minutes == null ? "" : `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
 export const STATUS_LABEL: Record<OrderStatus, string> = {
   pending: "Requested",
