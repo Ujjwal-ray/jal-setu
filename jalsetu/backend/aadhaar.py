@@ -10,25 +10,13 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from . import db
 from .auth import auth
-from .util import body, fail, number, text
+from .util import body, fail, image_type, number, text
 
 bp = Blueprint("aadhaar", __name__)
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024  # the frontend shrinks photos to well under this before sending them
 TOO_BIG = "That picture is too large. Use one under 2 MB"
 STATUS = "SELECT status, name, last4, note, submitted, decided FROM aadhaar_checks WHERE supplier_id = ?"
-
-
-def _image_type(data):
-    """The picture's type, read from its first bytes (not from what the browser claims), or None if it isn't a
-    JPEG, PNG or WebP picture."""
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
 
 
 def _shop_id():
@@ -71,7 +59,7 @@ def send():
         fail("Choose a picture of the masked Aadhaar")
     if len(data) > MAX_IMAGE_BYTES:
         fail(TOO_BIG, 413)
-    kind = _image_type(data)
+    kind = image_type(data)
     if not kind:
         fail("The picture must be a JPG, PNG or WebP image")
     if form.get("consent") != "yes":
