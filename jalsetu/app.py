@@ -5,8 +5,10 @@
     flask --app app reset-password LOGIN -> set a new password for any account (admins included)
 
 Environment: JALSETU_DB (database file), JALSETU_SEED=0 (no demo data), HOST, PORT, JALSETU_DEBUG=1,
-JALSETU_SMS (how phone codes are texted; default "console" prints them here, see backend/sms.py),
-JALSETU_VERIFY_PHONES=0 (sign up without a texted code), JALSETU_SMS_DAILY_LIMIT (texts per 24 hours, default 200),
+JALSETU_MAIL (how the 6-digit codes are emailed: "console", the default, prints them here; "smtp" emails them through
+an email account, with SMTP_USER and SMTP_PASSWORD, plus SMTP_HOST / SMTP_PORT / MAIL_FROM if not Gmail; see
+backend/mail.py), JALSETU_VERIFY_EMAILS=0 (sign up without an emailed code), JALSETU_EMAIL_DAILY_LIMIT (code emails
+per 24 hours, default 200),
 JALSETU_PROXIES (how many proxies in front add X-Forwarded-For, default 0; turns on limits per internet address).
 """
 import os
