@@ -1,6 +1,7 @@
 """Paying for an order.
 
-JalSetu adds its fee (SERVICE_FEE) to every order's bill. Once the jars arrive, the customer ticks "I've received my
+JalSetu's commission is FEE_PER_JAR (₹5 unless JALSETU_FEE_PER_JAR says otherwise) for each jar, added to the
+customer's bill; each order stores its total as service_fee. Once the jars arrive, the customer ticks "I've received my
 jars" and pays, either by UPI through Razorpay or in cash to the delivery person (the supplier then taps "Cash
 received").
 
@@ -9,7 +10,15 @@ supplier's own bank account, and JalSetu's fee stays in JalSetu's. On a cash ord
 so they owe JalSetu the fee. It is kept back from their next online payment, or an admin records it when the
 supplier pays it directly.
 
-JALSETU_PAYMENTS: "off" (cash only, the default), "demo" (a pretend UPI payment for trying the app: no money moves),
+A customer can also pay the seller directly by UPI, to the seller's own QR code or UPI ID (upi.py), while the shop is
+open. That works like cash: the seller taps "UPI received", and owes JalSetu the commission.
+
+JalSetu can't see cash or money sent to a seller's own QR, so the commission mustn't depend on the seller tapping a
+button. Once jars are delivered, an order that isn't paid online within GRACE_SECONDS (2 days) counts as paid to the
+seller directly, and its commission is owed whether or not they tapped "Cash received". If the customer really didn't
+pay, the seller reports a problem on the order and an admin can let the commission off (Record payment, with a note).
+
+JALSETU_PAYMENTS (Razorpay only): "off" (the default), "demo" (a pretend UPI payment for trying the app: no money moves),
 or "razorpay" (real payments: needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET, and each
 supplier's Razorpay linked account, which an admin enters on the Payments tab)."""
 import base64
@@ -34,6 +43,26 @@ RAZORPAY_API = "https://api.razorpay.com"
 REUSE_SECONDS = 15 * 60    # pressing Pay again within this time reuses the same payment, instead of starting another
 RESERVE_SECONDS = 60 * 60  # fees kept back by a payment that hasn't gone through yet stay set aside this long
 ACCOUNT = re.compile(r"acc_[A-Za-z0-9]{8,20}")  # a Razorpay linked account ID, e.g. acc_GRWKk7qQsLnDjX
+GRACE_SECONDS = 2 * 86400  # after delivery, an order not paid online within this time counts as paid to the seller
+STARTING = "starting_"     # stand-in provider_order_id while JalSetu waits for Razorpay to create the order
+
+# Orders delivered at least GRACE_SECONDS ago (:cutoff) that nobody has marked paid. The customer must have paid the
+# seller directly, so the commission on them is owed. Online payment for them is closed, so it can't be paid twice.
+UNMARKED = "payment_status = 'unpaid' AND status = 'delivered' AND COALESCE(delivered_at, ts) <= :cutoff"
+
+
+def cutoff(now=None):
+    """Orders delivered at or before this moment are past the 2 days for paying online."""
+    return int(now or time.time()) - GRACE_SECONDS
+
+
+ALREADY_SAID = "You said you've already paid this shop. If you haven't, tap \"I haven't paid yet\" first"
+
+
+def counted_as_paid(o, now=None):
+    """An order row (with payment_status, status, delivered_at, ts) that UNMARKED takes in: paid to the seller directly."""
+    return (o["payment_status"] == "unpaid" and o["status"] == "delivered"
+            and (o["delivered_at"] or o["ts"]) <= cutoff(now))
 
 
 def _paise(rupees):
@@ -62,7 +91,8 @@ def mode():
 def _signature_ok(message, signature, secret):
     """Razorpay signs what it sends with a shared secret (HMAC-SHA256). Only Razorpay and JalSetu know the secret,
     so a matching signature proves the message came from Razorpay and wasn't changed on the way."""
-    if not secret or not isinstance(signature, str):
+    # a real signature is hex: anything else (é, emoji) is simply wrong, and compare_digest would crash on it
+    if not secret or not isinstance(signature, str) or not signature.isascii():
         return False
     data = message if isinstance(message, bytes) else message.encode()
     expected = hmac.new(secret.encode(), data, hashlib.sha256).hexdigest()
@@ -90,15 +120,21 @@ def _razorpay(path, payload):
 # What a supplier owes JalSetu
 
 def ledger(sid):
-    """Fees on the supplier's cash orders, what was kept back from their online payments, what they paid the
-    admin directly, and what they still owe (owed = cash_fees - recovered - settled)."""
-    row = db.query("""SELECT
+    """What a seller owes JalSetu. cash_fees: commission on orders they marked paid to them (cash, or UPI to their own
+    QR). unmarked_fees: commission on delivered orders nobody marked paid within 2 days (UNMARKED), counted all the
+    same. recovered: kept back from their Razorpay payments. settled: what they paid the admin.
+    owed = cash_fees + unmarked_fees - recovered - settled.
+    Pretend payments (demo mode) move no money, so they only count as recovered while demo mode is on."""
+    row = db.query(f"""SELECT
         (SELECT COALESCE(SUM(service_fee), 0) FROM orders
-            WHERE supplier_id = :sid AND payment_status = 'paid' AND payment_method = 'cash') cash_fees,
+            WHERE supplier_id = :sid AND payment_status = 'paid' AND payment_method IN ('cash', 'qr')) cash_fees,
+        (SELECT COALESCE(SUM(service_fee), 0) FROM orders WHERE supplier_id = :sid AND {UNMARKED}) unmarked_fees,
+        (SELECT COUNT(*) FROM orders WHERE supplier_id = :sid AND {UNMARKED}) unmarked_count,
         (SELECT COALESCE(SUM(p.fee_recovered), 0) FROM payments p JOIN orders o ON o.id = p.order_id
-            WHERE o.supplier_id = :sid AND p.status = 'paid') recovered,
-        (SELECT COALESCE(SUM(amount), 0) FROM fee_settlements WHERE supplier_id = :sid) settled""", {"sid": sid}, one=True)
-    row["owed"] = round(row["cash_fees"] - row["recovered"] - row["settled"], 2)
+            WHERE o.supplier_id = :sid AND p.status = 'paid' AND (p.provider != 'demo' OR :demo)) recovered,
+        (SELECT COALESCE(SUM(amount), 0) FROM fee_settlements WHERE supplier_id = :sid) settled""",
+                   {"sid": sid, "cutoff": cutoff(), "demo": int(mode() == "demo")}, one=True)
+    row["owed"] = round(row["cash_fees"] + row["unmarked_fees"] - row["recovered"] - row["settled"], 2)
     return row
 
 
@@ -114,8 +150,8 @@ def _set_aside(sid, now):
 
 @bp.get("/payments/info")
 def info():
-    """For the order form and My requests: JalSetu's fee, and whether UPI payment is on."""
-    return jsonify(service_fee=current_app.config["SERVICE_FEE"], online=mode() in ("demo", "razorpay"), demo=mode() == "demo")
+    """For the order form and My requests: JalSetu's commission per jar, and whether UPI payment is on."""
+    return jsonify(fee_per_jar=current_app.config["FEE_PER_JAR"], online=mode() in ("demo", "razorpay"), demo=mode() == "demo")
 
 
 @bp.post("/orders/<int:oid>/received")
@@ -135,6 +171,60 @@ def received(oid):
     return jsonify(id=oid, status="delivered", received_at=now)
 
 
+@bp.post("/orders/<int:oid>/i-paid")
+@auth()
+def say_paid(oid):
+    """The customer says they paid the seller directly: {method: "cash"} or {method: "qr"} (UPI to the seller's QR).
+    Until the seller confirms, the customer isn't offered another way to pay this order (no QR, no Pay online), so
+    they can't pay twice by mistake. The seller sees it and taps "Cash received", or "Not received"."""
+    method = body().get("method")
+    if method not in ("cash", "qr"):
+        fail("Say how you paid: cash or UPI")
+    o = _order(oid, "customer")
+    if o["payment_status"] != "unpaid":
+        fail("This request is already paid" if o["payment_status"] == "paid" else "Payments weren't recorded for this request", 409)
+    if not o["received_at"]:
+        fail("Tick \"I've received my jars\" first", 409)
+    if not db.execute("""UPDATE orders SET customer_paid = ?, customer_paid_at = ?, claim_rejected_at = NULL
+                         WHERE id = ? AND payment_status = 'unpaid'""", (method, int(time.time()), oid)).rowcount:
+        fail("This request was just paid. Refresh to see how", 409)
+    return jsonify(id=oid, customer_paid=method)
+
+
+@bp.delete("/orders/<int:oid>/i-paid")
+@auth()
+def unsay_paid(oid):
+    """The customer tapped "I've paid" by mistake: every way of paying opens again."""
+    o = _order(oid, "customer")
+    if o["payment_status"] != "unpaid":
+        fail("The shop has already confirmed your payment", 409)
+    db.execute("UPDATE orders SET customer_paid = NULL, customer_paid_at = NULL WHERE id = ?", (oid,))
+    return jsonify(id=oid, customer_paid=None)
+
+
+@bp.post("/orders/<int:oid>/not-received")
+@auth("supplier")
+def not_received(oid):
+    """The customer said they paid, but the money didn't reach the seller. The customer is told and can pay again,
+    and an admin gets a payment report on the order, so a dispute never stays between the two of them."""
+    o = _order(oid, "supplier")
+    if o["payment_status"] != "unpaid" or not o["customer_paid"]:
+        fail("The customer hasn't said they paid this request", 409)
+    how = "in cash" if o["customer_paid"] == "cash" else "by UPI to your QR code"
+    now = int(time.time())
+    con = db.get()
+    with con:
+        con.execute("UPDATE orders SET customer_paid = NULL, customer_paid_at = NULL, claim_rejected_at = ? WHERE id = ?",
+                    (now, oid))
+        if not con.execute("SELECT 1 FROM reports WHERE order_id = ? AND user_id = ? AND status = 'open'",
+                           (oid, g.user["id"])).fetchone():
+            con.execute("""INSERT INTO reports(order_id,user_id,by_role,category,message,ts)
+                           VALUES(?,?,'supplier','payment',?,?)""",
+                        (oid, g.user["id"], f"The customer said they paid {how}, but the seller says the money didn't "
+                                            "arrive. (Sent by JalSetu when the seller tapped \"Not received\".)", now))
+    return jsonify(id=oid, claim_rejected_at=now)
+
+
 @bp.post("/orders/<int:oid>/pay")
 @auth()
 def start(oid):
@@ -148,6 +238,10 @@ def start(oid):
         fail("This request is already paid" if o["payment_status"] == "paid" else "This request can't be paid online", 409)
     if not o["received_at"]:
         fail("Tick \"I've received my jars\" first", 409)
+    if counted_as_paid(o):  # its commission is already counted as owed by the seller: paying online would charge it twice
+        fail("Online payment closes 2 days after delivery. Pay the shop directly, by UPI or in cash", 409)
+    if o["customer_paid"]:  # they said they paid the shop directly: paying online too would pay twice
+        fail(ALREADY_SAID, 409)
     account = None
     if how == "razorpay":
         if not (cfg["RAZORPAY_KEY_ID"] and cfg["RAZORPAY_KEY_SECRET"]):
@@ -158,25 +252,37 @@ def start(oid):
         account = row["razorpay_account"]
 
     now = int(time.time())
-    p = db.query("""SELECT * FROM payments WHERE order_id = ? AND provider = ? AND status = 'created' AND created > ?
-                    ORDER BY id DESC""", (oid, how, now - REUSE_SECONDS), one=True)
+    p = db.query(f"""SELECT * FROM payments WHERE order_id = ? AND provider = ? AND status = 'created' AND created > ?
+                     AND provider_order_id NOT LIKE '{STARTING}%' ORDER BY id DESC""", (oid, how, now - REUSE_SECONDS), one=True)
     if not p:
         share = _supplier_total(o)
         amount = round(share + (o["service_fee"] or 0), 2)
-        # keep back fees this supplier owes from cash orders (never more than their share of this order)
-        keep = round(min(max(ledger(o["supplier_id"])["owed"] - _set_aside(o["supplier_id"], now), 0), share), 2)
+        con = db.get()
+        with con:
+            # Work out what to keep back and save it in one step, under the write lock. Two payments started at the
+            # same moment then can't both keep back the same fees: the second waits, and sees the first's set aside.
+            con.execute("BEGIN IMMEDIATE")
+            # keep back fees this supplier owes from cash orders (never more than their share of this order)
+            keep = round(min(max(ledger(o["supplier_id"])["owed"] - _set_aside(o["supplier_id"], now), 0), share), 2)
+            # saved before Razorpay is asked, under a stand-in ID, so the fees are set aside while we wait for it
+            pid = con.execute("""INSERT INTO payments(order_id,provider,provider_order_id,amount,supplier_amount,
+                                 fee_recovered,created) VALUES(?,?,?,?,?,?,?)""",
+                              (oid, how, STARTING + secrets.token_hex(8), amount, round(share - keep, 2), keep, now)).lastrowid
         if how == "razorpay":
             payload = {"amount": _paise(amount), "currency": "INR", "receipt": f"jalsetu-{oid}-{now}",
                        "notes": {"jalsetu_order": str(oid)}}
             if share - keep > 0:  # Route: this much goes on to the supplier's bank; the rest stays with JalSetu
                 payload["transfers"] = [{"account": account, "amount": _paise(share - keep), "currency": "INR",
                                          "notes": {"jalsetu_order": str(oid)}}]
-            provider_order_id = _razorpay("/v1/orders", payload)["id"]
+            try:
+                provider_order_id = _razorpay("/v1/orders", payload)["id"]
+            except Exception:
+                db.execute("DELETE FROM payments WHERE id = ?", (pid,))  # Razorpay said no: nothing is set aside
+                raise
         else:
             provider_order_id = "demo_" + secrets.token_hex(8)
-        db.execute("""INSERT INTO payments(order_id,provider,provider_order_id,amount,supplier_amount,fee_recovered,created)
-                      VALUES(?,?,?,?,?,?,?)""", (oid, how, provider_order_id, amount, round(share - keep, 2), keep, now))
-        p = db.query("SELECT * FROM payments WHERE provider_order_id = ?", (provider_order_id,), one=True)
+        db.execute("UPDATE payments SET provider_order_id = ? WHERE id = ?", (provider_order_id, pid))
+        p = db.query("SELECT * FROM payments WHERE id = ?", (pid,), one=True)
 
     return jsonify(provider=how, key=cfg["RAZORPAY_KEY_ID"] if how == "razorpay" else None,
                    provider_order_id=p["provider_order_id"], amount=p["amount"], amount_paise=_paise(p["amount"]),
@@ -190,6 +296,10 @@ def _mark_paid(provider_order_id, payment_id):
     now = int(time.time())
     con = db.get()
     with con:
+        # The write lock before reading the payment: when the browser and the webhook report it at the same moment,
+        # the second waits and then sees it already paid. Without this both saw 'created', and the second logged a
+        # false "paid twice: refund it", which could make an admin refund a good payment.
+        con.execute("BEGIN IMMEDIATE")
         p = con.execute("SELECT id, order_id, status FROM payments WHERE provider_order_id = ?", (provider_order_id,)).fetchone()
         if not p:
             return None
@@ -240,19 +350,25 @@ def webhook():
 # ---------------------------------------------------------------------------
 # The supplier's side
 
-@bp.post("/orders/<int:oid>/cash")
+@bp.post("/orders/<int:oid>/collected")
 @auth("supplier")
-def cash(oid):
-    """The supplier was paid in cash. JalSetu's fee on it is then owed by the supplier."""
+def collected(oid):
+    """The seller was paid directly: {method: "cash"} or {method: "qr"} (by UPI to their own QR code / UPI ID,
+    upi.py). The money went to the seller, so they owe JalSetu its commission on this order."""
+    method = body().get("method")
+    if method not in ("cash", "qr"):
+        fail("Say how you were paid: cash or UPI")
     o = _order(oid, "supplier")
     if o["payment_status"] != "unpaid":
         fail("This request is already paid" if o["payment_status"] == "paid" else "Payments weren't recorded for this request", 409)
     if o["status"] != "delivered":
         fail("Mark the jars delivered first", 409)
-    if not db.execute("""UPDATE orders SET payment_status = 'paid', payment_method = 'cash', paid_at = ?
-                         WHERE id = ? AND payment_status = 'unpaid'""", (int(time.time()), oid)).rowcount:
+    if method == "qr" and not db.query("SELECT 1 FROM seller_upi WHERE supplier_id = ?", (o["supplier_id"],), one=True):
+        fail("Add your UPI QR code first", 409)
+    if not db.execute("""UPDATE orders SET payment_status = 'paid', payment_method = ?, paid_at = ?
+                         WHERE id = ? AND payment_status = 'unpaid'""", (method, int(time.time()), oid)).rowcount:
         fail("This request was just paid. Refresh to see how", 409)
-    return jsonify(id=oid, payment_status="paid", payment_method="cash")
+    return jsonify(id=oid, payment_status="paid", payment_method=method)
 
 
 @bp.get("/my-payments")
@@ -266,7 +382,7 @@ def mine():
     online = db.query("""SELECT COUNT(*) n, COALESCE(SUM(p.supplier_amount), 0) amount FROM payments p
                          JOIN orders o ON o.id = p.order_id WHERE o.supplier_id = ? AND p.status = 'paid'""", (sid,), one=True)
     has_account = bool(db.query("SELECT 1 FROM payout_accounts WHERE supplier_id = ?", (sid,), one=True))
-    return jsonify(mode=mode(), service_fee=current_app.config["SERVICE_FEE"], online_count=online["n"],
+    return jsonify(mode=mode(), fee_per_jar=current_app.config["FEE_PER_JAR"], online_count=online["n"],
                    online_amount=online["amount"], payout_account=has_account, **ledger(sid))
 
 
@@ -276,21 +392,30 @@ def mine():
 @bp.get("/admin/payments")
 @auth("admin")
 def admin_payments():
-    """Every supplier's payments and fees, and the latest online payments."""
+    """Every supplier's payments and fees, and the latest online payments. stuck_count: orders the seller accepted or
+    sent out more than 2 days ago and never finished. A seller who delivers but never taps "Mark delivered" (and whose
+    customer never ticks "received") would owe nothing on them, so the admin calls those customers."""
     suppliers = db.query("""SELECT s.id, s.business_name, pa.razorpay_account payout_account,
+        (SELECT COUNT(*) FROM orders o WHERE o.supplier_id = s.id AND o.status IN ('accepted', 'out_for_delivery')
+            AND o.ts <= :cutoff) stuck_count,
         (SELECT COUNT(*) FROM payments p JOIN orders o ON o.id = p.order_id WHERE o.supplier_id = s.id AND p.status = 'paid') online_count,
         (SELECT COALESCE(SUM(p.amount), 0) FROM payments p JOIN orders o ON o.id = p.order_id WHERE o.supplier_id = s.id AND p.status = 'paid') online_amount,
         (SELECT COALESCE(SUM(p.supplier_amount), 0) FROM payments p JOIN orders o ON o.id = p.order_id WHERE o.supplier_id = s.id AND p.status = 'paid') sent_to_supplier,
-        (SELECT COUNT(*) FROM orders o WHERE o.supplier_id = s.id AND o.payment_status = 'paid' AND o.payment_method = 'cash') cash_count
-        FROM suppliers s LEFT JOIN payout_accounts pa ON pa.supplier_id = s.id ORDER BY s.business_name""")
+        (SELECT COUNT(*) FROM orders o WHERE o.supplier_id = s.id AND o.payment_status = 'paid' AND o.payment_method = 'cash') cash_count,
+        (SELECT COUNT(*) FROM orders o WHERE o.supplier_id = s.id AND o.payment_status = 'paid' AND o.payment_method = 'qr') qr_count,
+        su.upi_id
+        FROM suppliers s LEFT JOIN payout_accounts pa ON pa.supplier_id = s.id LEFT JOIN seller_upi su ON su.supplier_id = s.id
+        ORDER BY s.business_name""", {"cutoff": cutoff()})
     for s in suppliers:
         s.update(ledger(s["id"]))
     recent = db.query("""SELECT p.id, p.order_id, p.provider, p.provider_payment_id, p.amount, p.supplier_amount,
         p.fee_recovered, p.status, p.created, p.paid_at, s.business_name, u.name customer
         FROM payments p JOIN orders o ON o.id = p.order_id JOIN suppliers s ON s.id = o.supplier_id
         JOIN users u ON u.id = o.user_id WHERE p.status != 'created' ORDER BY p.id DESC LIMIT 50""")
-    fees = db.query("SELECT COALESCE(SUM(service_fee), 0) n FROM orders WHERE payment_status = 'paid'", one=True)["n"]
-    return jsonify(mode=mode(), service_fee=current_app.config["SERVICE_FEE"], fees_earned=fees,
+    # commission earned: on every paid order, and on delivered orders counted as paid to the seller (UNMARKED)
+    fees = db.query(f"SELECT COALESCE(SUM(service_fee), 0) n FROM orders WHERE payment_status = 'paid' OR ({UNMARKED})",
+                    {"cutoff": cutoff()}, one=True)["n"]
+    return jsonify(mode=mode(), fee_per_jar=current_app.config["FEE_PER_JAR"], fees_earned=fees,
                    suppliers=suppliers, recent=recent)
 
 
@@ -318,12 +443,28 @@ def set_payout_account(sid):
 def settle(sid):
     """The supplier paid JalSetu (part of) the fees they owe from cash orders, directly."""
     d = body()
-    if not db.query("SELECT 1 FROM suppliers WHERE id = ?", (sid,), one=True):
-        fail("Supplier not found", 404)
-    owed = ledger(sid)["owed"]
-    if owed <= 0:
-        fail("This supplier doesn't owe JalSetu anything", 409)
-    amount = number(d, "amount", "Amount", lo=0.01, hi=owed)
-    db.execute("INSERT INTO fee_settlements(supplier_id, amount, note, ts, by_admin) VALUES(?,?,?,?,?)",
-               (sid, round(amount, 2), text(d, "note", 200), int(time.time()), g.user["id"]))
+    amount = number(d, "amount", "Amount", lo=0.01)
+    note = text(d, "note", 200)
+    con = db.get()
+    with con:
+        # Under the write lock, like start(): a payment starting at the same moment can't keep back the same fees
+        # this records as paid.
+        con.execute("BEGIN IMMEDIATE")
+        if not db.query("SELECT 1 FROM suppliers WHERE id = ?", (sid,), one=True):
+            fail("Supplier not found", 404)
+        owed = ledger(sid)["owed"]
+        if owed <= 0:
+            fail("This supplier doesn't owe JalSetu anything", 409)
+        # Fees an online payment in progress is keeping back: if it goes through, JalSetu gets them from it, so
+        # taking them from the seller as well would make them pay twice.
+        held = round(min(_set_aside(sid, int(time.time())), owed), 2)
+        can_take = round(owed - held, 2)
+        if can_take <= 0:
+            fail(f"All ₹{held:g} is being kept back from an online payment a customer has started. If that payment "
+                 "doesn't go through, record it here again in an hour", 409)
+        if amount > can_take:
+            fail(f"At most ₹{can_take:g} can be recorded now: ₹{held:g} is being kept back from an online payment a "
+                 "customer has started" if held else f"They owe ₹{owed:g}, so record at most that")
+        con.execute("INSERT INTO fee_settlements(supplier_id, amount, note, ts, by_admin) VALUES(?,?,?,?,?)",
+                    (sid, round(amount, 2), note, int(time.time()), g.user["id"]))
     return jsonify(ledger(sid)), 201
