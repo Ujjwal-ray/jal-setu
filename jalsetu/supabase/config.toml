@@ -1,0 +1,7 @@
+# Supabase settings for JalSetu, read by the Supabase CLI when it deploys the server code (tools/supabase.mjs deploy).
+project_id = "jalsetu"
+
+[functions.api]
+# The function checks each sign-in itself (supabase/functions/api/auth.ts): many addresses, like the supplier
+# search, are open to everyone, so Supabase mustn't turn away requests that carry no sign-in.
+verify_jwt = false
