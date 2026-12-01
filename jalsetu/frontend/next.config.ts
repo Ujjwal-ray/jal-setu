@@ -1,13 +1,8 @@
 import type { NextConfig } from "next";
 
-// The Flask backend (../app.py) serves the JSON API. Next.js proxies /api/* to it,
-// so the browser only ever talks to one origin.
-const BACKEND = process.env.JALSETU_API ?? "http://127.0.0.1:5000";
-
-const nextConfig: NextConfig = {
-  async rewrites() {
-    return [{ source: "/api/:path*", destination: `${BACKEND}/api/:path*` }];
-  },
-};
+// JalSetu's server code runs on Supabase (supabase/functions/api), and the browser talks to it directly (lib/api.ts),
+// so this website needs no proxy of its own. It only needs NEXT_PUBLIC_SUPABASE_URL and
+// NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (in .env.local on your computer, and in Vercel's Environment Variables).
+const nextConfig: NextConfig = {};
 
 export default nextConfig;
