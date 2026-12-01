@@ -5,17 +5,23 @@ import { api, type User } from "@/lib/api";
 import RoundButton from "./RoundButton";
 
 /**
- * Sign-up, step 2: the 6-digit code texted to the new account's phone. The account is only created once
- * the code is right, so nobody can sign up with someone else's number.
+ * Sign-up, step 2: the 6-digit code emailed to the address given at step 1. The account is only created once
+ * the code is right, so the account's email address is one its owner can really read.
  */
 export default function SignupCode({
   phone,
+  sentTo,
+  password,
   testMode,
   onResend,
   onBack,
   onDone,
 }: {
   phone: string;
+  /** the email address the code went to, half hidden by the server (ja•••@gmail.com) */
+  sentTo: string;
+  /** the password from step 1: the server only accepts the code with it, so nobody else's sign-up can take its place */
+  password: string;
   testMode: boolean;
   onResend: () => Promise<void>;
   onBack: () => void;
@@ -41,7 +47,7 @@ export default function SignupCode({
 
   const verify = () =>
     attempt(async () => {
-      const j = await api<{ token: string; user: User }>("/register/verify", { method: "POST", body: { phone, code } });
+      const j = await api<{ token: string; user: User }>("/register/verify", { method: "POST", body: { phone, code, password } });
       onDone(j.token, j.user);
     });
 
@@ -54,12 +60,13 @@ export default function SignupCode({
 
   return (
     <form className="water-form water-form--modal" onSubmit={(e) => { e.preventDefault(); void verify(); }}>
-      <h2 className="modal-title">Check your phone</h2>
+      <h2 className="modal-title">Check your email</h2>
       <p className="modal-note">
-        We sent a 6-digit code to {phone}. Enter it to finish creating your account. It works for 15 minutes.
+        We emailed a 6-digit code to {sentTo}. Enter it to finish creating your account. It works for 15 minutes.
+        Can&apos;t see it? Look in your Spam folder.
       </p>
       {testMode && (
-        <p className="demo-hint">Test mode: no SMS service is connected yet, so the code is printed in the terminal running the JalSetu backend.</p>
+        <p className="demo-hint">Test mode: no email account is connected yet, so the code is printed in the terminal running the JalSetu backend.</p>
       )}
       <label className="wf-label" htmlFor="su-code">6-digit code</label>
       <input
@@ -81,7 +88,7 @@ export default function SignupCode({
         Send a new code
       </button>
       <button type="button" className="link-btn" onClick={onBack}>
-        Change number
+        Change number or email
       </button>
     </form>
   );
