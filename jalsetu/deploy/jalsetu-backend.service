@@ -1,0 +1,23 @@
+# JalSetu's backend: the Flask app under Waitress (serve.py). setup.sh installs this in /etc/systemd/system/.
+#   sudo systemctl status jalsetu-backend     is it running?
+#   sudo journalctl -u jalsetu-backend -n 50  its latest messages (errors, and the codes while JALSETU_MAIL=console)
+[Unit]
+Description=JalSetu backend (Flask app under Waitress)
+After=network.target
+
+[Service]
+User=jalsetu
+Group=jalsetu
+WorkingDirectory=/opt/jalsetu/app/jalsetu
+EnvironmentFile=/etc/jalsetu/jalsetu.env
+ExecStart=/opt/jalsetu/venv/bin/python serve.py
+Restart=always
+RestartSec=3
+# safety: the service may only write its database folder, and can't gain more rights
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/jalsetu
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
