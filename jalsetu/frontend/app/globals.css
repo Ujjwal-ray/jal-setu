@@ -2322,6 +2322,222 @@ select.wf-input {
   color: var(--muted);
 }
 
+/* payments: the customer's "received" tick and UPI window, the seller's UPI card, the admin's Payments tab */
+.tick {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1.5px #9fd9b8;
+  color: var(--ok);
+  font-size: 16px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tick input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--ok);
+}
+.pay-note {
+  align-self: center;
+  font-size: 14px;
+  color: var(--muted);
+}
+/* the shop says the customer's payment didn't arrive: same warm warning colours as .upi-owed */
+.pay-note--warn {
+  flex-basis: 100%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: #fdeccf;
+  color: #7a4800;
+}
+.upi-pay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  color: var(--ink);
+}
+.upi-pay p {
+  max-width: 400px;
+  margin: 0;
+}
+.upi-amount {
+  font-size: 34px;
+  font-weight: 600;
+  color: var(--navy-800);
+}
+.upi-qr {
+  width: min(300px, 80vw);
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 2px 10px rgba(10, 50, 110, 0.2);
+}
+.upi-app {
+  margin-top: 6px;
+}
+.upi-id .link-btn {
+  margin: 0 0 0 4px;
+  font-size: 15px;
+}
+.upi-small {
+  font-size: 14px;
+}
+.upi-mine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 18px;
+  margin-top: 8px;
+}
+.upi-mine > div {
+  flex: 1 1 280px;
+}
+.upi-thumb {
+  width: 120px;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(10, 50, 110, 0.2);
+}
+.upi-owed {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #fdeccf;
+  color: #7a4800;
+}
+.pay-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.pay-inline .wf-input--sm {
+  width: 170px;
+  height: 36px;
+  font-size: 14px;
+}
+.pay-inline .pill {
+  height: 36px;
+}
+.admin-table .link-btn {
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+}
+.pay-settle {
+  max-width: 760px;
+  margin-top: 16px;
+  padding: 16px 22px 20px;
+}
+.pay-settle p {
+  margin: 0 0 10px;
+  font-size: 16px;
+}
+
+/* shop visits: the Wholesaler badge customers see, the supplier's visit card, and the admin's visit window */
+.wholesale {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: #e3ecfb;
+  color: var(--navy-800);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.dash-note {
+  margin: 0 0 24px;
+  padding: 20px clamp(18px, 3vw, 30px);
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.dash-note .dash-h {
+  flex-wrap: wrap;
+  margin: 0 0 6px;
+}
+.dash-note p {
+  max-width: 760px;
+  margin: 6px 0 0;
+}
+.visit-modal {
+  text-align: left;
+  color: var(--ink);
+}
+.visit-modal .modal-note {
+  max-width: none;
+}
+.visit-form {
+  margin-top: 18px;
+  padding: 6px 22px 22px;
+  border-radius: 18px;
+}
+.visit-form .wf-label {
+  margin: 16px 0 8px;
+  font-size: 17px;
+}
+.visit-form .wf-textarea {
+  width: 100%;
+  font-size: 16px;
+}
+.visit-files {
+  margin: 6px 0 0;
+  font-size: 14px;
+}
+.visit-h {
+  margin: 26px 0 10px;
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--navy-800);
+}
+.visit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.visit-list li {
+  padding: 12px 16px;
+  border-radius: 14px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+.visit-list p {
+  margin: 0;
+}
+.visit-list p + p {
+  margin-top: 4px;
+}
+.visit-list .link-btn {
+  margin-top: 6px;
+  padding-left: 0;
+  font-size: 15px;
+}
+.visit-photos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.visit-photos img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 10px;
+}
+
 /* supplier dashboard: "Your shop today", opened in the morning and closed at night */
 .shop-day {
   display: flex;
