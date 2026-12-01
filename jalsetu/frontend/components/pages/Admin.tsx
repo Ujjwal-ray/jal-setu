@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type AdminHealth, type AdminOverview, type AdminReview, type AdminSupplier, type HealthLevel, type Report, type Role } from "@/lib/api";
+import { api, API_BASE, ApiError, type AdminHealth, type AdminOverview, type AdminReview, type AdminSupplier, type HealthLevel, type Report, type Role } from "@/lib/api";
 import { ago, clockText, dateText, pct, REPORT_LABEL, rupee, STATUS_LABEL, tel, visitPassed, waterText, when } from "@/lib/format";
 import AadhaarReview from "../AadhaarReview";
 import AdminPayments from "../AdminPayments";
@@ -370,9 +370,9 @@ function Verification({ rows, onVerify, onChange }: { rows: AdminSupplier[]; onV
   );
 }
 
-/** Is the backend healthy: database, disk, crashes, email codes, risky settings (backend/health.py). */
+/** Is the backend healthy: database, crashes, email codes, risky settings (supabase/functions/api/health.ts). */
 function ServerHealth({ h }: { h: AdminHealth | null }) {
-  const monitorUrl = (typeof window === "undefined" ? "" : window.location.origin) + "/api/health";
+  const monitorUrl = API_BASE + "/health";
   return (
     <>
       {!h ? (
