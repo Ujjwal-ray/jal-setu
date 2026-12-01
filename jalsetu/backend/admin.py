@@ -8,10 +8,12 @@ from flask import Blueprint, current_app, g, jsonify
 from flask.cli import with_appcontext
 from werkzeug.security import generate_password_hash
 
-from . import db
+from . import db, rechecks
 from .auth import auth, issue_reset_code
-from .shop_hours import close_forgotten, day_start
+from .payments import cutoff as payments_cutoff
+from .shop_hours import IST, close_forgotten, day_start
 from .util import body, fail, normalize_phone, text
+from .visits import passed as visit_passed
 
 bp = Blueprint("admin", __name__)
 
@@ -21,7 +23,9 @@ ORDER_TOTAL = "(COALESCE(o.price, 0) * o.qty + COALESCE(o.delivery_charge, 0))"
 
 
 def _month_start():
-    return int(datetime.now().replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
+    """Midnight on the 1st of this month, India time. (The server's own clock is often UTC, which would start the
+    month at 5:30 am India time.)"""
+    return int(datetime.now(IST).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
 
 
 def _pct(avg):
@@ -31,6 +35,7 @@ def _pct(avg):
 @bp.get("/admin/overview")
 @auth("admin")
 def overview():
+    close_forgotten()  # so "open now" leaves out shops past their closing time (shop_hours.py)
     now = int(time.time())
     one = lambda sql, args=(): db.query(sql, args, one=True)  # noqa: E731
 
@@ -43,10 +48,12 @@ def overview():
     orders = dict(total=sum(by_status.values()), by_status=by_status,
                   active=sum(by_status.get(s, 0) for s in ("pending", "accepted", "out_for_delivery")))
 
+    # JalSetu's commission: on paid orders, and on delivered orders counted as paid to the seller (payments.py)
     money = one(f"""SELECT COALESCE(SUM({ORDER_TOTAL}), 0) earned,
         COALESCE(SUM(CASE WHEN COALESCE(o.delivered_at, o.ts) >= ? THEN {ORDER_TOTAL} END), 0) earned_this_month,
-        COALESCE(SUM(CASE WHEN o.payment_status = 'paid' THEN o.service_fee END), 0) jalsetu_fees
-        FROM orders o WHERE o.status = 'delivered'""", (_month_start(),))
+        COALESCE(SUM(CASE WHEN o.payment_status = 'paid' OR (o.payment_status = 'unpaid'
+            AND COALESCE(o.delivered_at, o.ts) <= ?) THEN o.service_fee END), 0) jalsetu_fees
+        FROM orders o WHERE o.status = 'delivered'""", (_month_start(), payments_cutoff()))
 
     suppliers = one(f"""SELECT
         (SELECT COUNT(*) FROM users WHERE role = 'supplier') accounts,
@@ -104,17 +111,24 @@ def suppliers():
         a.status aadhaar_status, a.name aadhaar_name, a.last4 aadhaar_last4, a.note aadhaar_note,
         a.submitted aadhaar_submitted,
         (SELECT h.opened FROM shop_hours h WHERE h.supplier_id = s.id AND h.closed IS NULL AND h.opened >= :today) open_since,
-        (SELECT MAX(h.closed) FROM shop_hours h WHERE h.supplier_id = s.id AND h.closed_by = 'owner'
+        (SELECT MAX(h.closed) FROM shop_hours h WHERE h.supplier_id = s.id AND h.closed_by IN ('owner', 'schedule')
             AND h.closed >= :today) closed_today,
         (SELECT COUNT(*) FROM shop_hours h WHERE h.supplier_id = s.id AND h.closed_by = 'auto'
             AND h.closed > :week) left_open_nights,
-        (SELECT MAX(h.opened) FROM shop_hours h WHERE h.supplier_id = s.id AND h.closed_by = 'auto') last_left_open
+        (SELECT MAX(h.opened) FROM shop_hours h WHERE h.supplier_id = s.id AND h.closed_by = 'auto') last_left_open,
+        v.id visit_id, v.visited, v.shop_found, v.water_ok, v.tds, v.wholesaler,
+        su.upi_id, su.updated upi_updated
         FROM suppliers s LEFT JOIN products p ON p.supplier_id = s.id LEFT JOIN users u ON u.id = s.user_id
-        LEFT JOIN aadhaar_checks a ON a.supplier_id = s.id
+        LEFT JOIN aadhaar_checks a ON a.supplier_id = s.id LEFT JOIN seller_upi su ON su.supplier_id = s.id
+        LEFT JOIN shop_visits v ON v.id = (SELECT MAX(id) FROM shop_visits WHERE supplier_id = s.id)
         ORDER BY s.verified, s.id DESC""", {"now": now, "today": day_start(), "week": day_start() - 7 * 86400})
     for r in rows:
         r["signed_in"] = bool(r["signed_in"])
         r["online"] = r["signed_in"] and (r["last_seen"] or 0) >= now - ONLINE_SECONDS
+        # what the seller changed since an admin last checked the shop; a verified shop with changes was hidden for them
+        r["changes"] = rechecks.changes(r["id"])
+        r["needs_new_visit"] = rechecks.needs_new_visit(r["id"]) is not None
+        r["details_sig"] = rechecks.signature(r["id"])  # sent back with Verify: see verify()
         for key, pct in (("on_time", "on_time_pct"), ("quality", "quality_pct"), ("quantity", "quantity_pct")):
             r[pct] = _pct(r.pop(key))
     return jsonify(rows)
@@ -151,20 +165,40 @@ def set_report_status(rid):
 @bp.post("/admin/suppliers/<int:sid>/verify")
 @auth("admin")
 def verify(sid):
-    verified = 1 if body().get("verified", True) else 0
+    d = body()
+    verified = 1 if d.get("verified", True) else 0
     # a shop is shown to customers only once an admin has seen who runs it (aadhaar.py). Shops verified before
     # Aadhaar checks existed stay verified, but once hidden they need the check to come back.
     if verified and not db.query("SELECT 1 FROM aadhaar_checks WHERE supplier_id = ? AND status = 'approved'", (sid,), one=True):
         fail("Approve the owner's Aadhaar before verifying this shop", 409)
-    if not db.execute("UPDATE suppliers SET verified = ? WHERE id = ?", (verified, sid)).rowcount:
-        fail("Supplier not found", 404)
+    if verified and not visit_passed(sid):  # visits.py: someone has been there and the water passed
+        fail("Visit the shop and record a passed water check before verifying it", 409)
+    if verified and not db.query("SELECT 1 FROM seller_upi WHERE supplier_id = ?", (sid,), one=True):  # upi.py
+        fail("The seller must add their UPI ID and QR code before the shop can be verified", 409)
+    moved = verified and rechecks.needs_new_visit(sid)  # the last visit was to where the pin used to be
+    if moved:
+        fail(f"The seller moved the shop's map pin {moved:.1f} km since it was checked. Visit the shop at its new place "
+             "and record a passed visit before verifying it", 409)
+    con = db.get()
+    with con:  # verify, and remember what was checked (rechecks.py), together
+        # The write lock first: a seller's save can't slip in between the check below and the verify.
+        con.execute("BEGIN IMMEDIATE")
+        # What gets remembered as checked must be what the admin was looking at. The admin page sends back the
+        # fingerprint of the details it showed; if the seller changed the name, address, pin, phone, UPI ID or QR
+        # since then, the admin looks again first. (Like the `submitted` check on the Aadhaar decision.)
+        if verified and d.get("details_sig") != rechecks.signature(sid):
+            fail("The seller changed their shop details or UPI since this page loaded. Look at them again, then verify", 409)
+        if not con.execute("UPDATE suppliers SET verified = ? WHERE id = ?", (verified, sid)).rowcount:
+            fail("Supplier not found", 404)
+        if verified:
+            rechecks.remember(sid, g.user["id"])
     return jsonify(ok=True, verified=verified)
 
 
 @bp.post("/admin/reset-codes")
 @auth("admin")
 def create_reset_code():
-    """A reset code for someone who can't get the SMS. The admin reads it to them after checking who they are."""
+    """A reset code for someone who can't get the email. The admin reads it to them after checking who they are."""
     phone = normalize_phone(text(body(), "phone", 40))
     if not phone:
         fail("Enter the 10-digit mobile number of the account")
@@ -186,6 +220,14 @@ def create_admin(login, name, password):
     """Create an admin account that signs in with LOGIN (e.g. a phone number) and the password you type."""
     if len(password) < 6:
         raise click.ClickException("Password must be at least 6 characters")
+    if password in db.DEMO_ADMIN_PASSWORDS:
+        raise click.ClickException("That's the old demo password, which anyone can look up. Choose another")
+    # saved exactly the way sign-in reads a login (auth.login): trimmed, at most 40 characters, and a phone number
+    # in its plain 10-digit form, or the new admin could never sign in
+    login = login.strip()
+    if not login or len(login) > 40:
+        raise click.ClickException("The login must be 1 to 40 characters")
+    login = normalize_phone(login) or login
     con = db.connect(current_app.config["DB_PATH"])
     try:
         with con:
@@ -209,11 +251,15 @@ def reset_password(login, password):
     con = db.connect(current_app.config["DB_PATH"])
     try:
         with con:
-            user = con.execute("SELECT id, name FROM users WHERE phone = ?", (normalize_phone(login) or login,)).fetchone()
+            user = con.execute("SELECT id, name, role FROM users WHERE phone = ?",
+                               (normalize_phone(login) or login.strip(),)).fetchone()
             if not user:
                 raise click.ClickException(f"No account signs in as {login!r}")
+            if user["role"] == "admin" and password in db.DEMO_ADMIN_PASSWORDS:
+                raise click.ClickException("That's the old demo password, which anyone can look up. Choose another")
             con.execute("UPDATE users SET password_hash = ? WHERE id = ?", (generate_password_hash(password), user["id"]))
             con.execute("DELETE FROM tokens WHERE user_id = ?", (user["id"],))
+            con.execute("DELETE FROM known_devices WHERE user_id = ?", (user["id"],))  # as in auth.reset_password
     finally:
         con.close()
     click.echo(f"New password set for {user['name']!r}. They have been signed out everywhere.")
