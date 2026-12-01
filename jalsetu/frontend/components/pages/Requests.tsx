@@ -10,6 +10,7 @@ import { Icon } from "../Icons";
 import LiveNote from "../LiveNote";
 import Modal from "../Modal";
 import PageShell from "../PageShell";
+import PayOrder from "../PayOrder";
 import ReportModal from "../ReportModal";
 import RoundButton from "../RoundButton";
 import StatusTrack from "../StatusTrack";
@@ -146,17 +147,21 @@ export default function Requests() {
                 <div className="order-main">
                   <div className="order-top">
                     <h3>{o.business_name}</h3>
-                    <span className="order-total">{rupee(o.total)}</span>
+                    <span className="order-total">{rupee(o.to_pay)}</span>
                   </div>
                   <p className="order-meta">
                     {o.qty} {o.qty === 1 ? "jar" : "jars"} · requested {when(o.ts)}
+                    {!!o.service_fee && <> · incl. {rupee(o.service_fee)} JalSetu fee</>}
                     {o.slot && <> · wanted {slotText(o.slot)}</>}
                     <br />
                     {o.address}
                   </p>
                   <StatusTrack status={o.status} />
                   <div className="order-actions">
-                    <a className="pill pill--navy" href={tel(o.contact)}><Icon.phone width={16} height={16} /> Call supplier</a>
+                    {/* After the customer's own tap (e.g. "I've received my jars", which can mark the order delivered),
+                        this order is left out of the next "<shop> marked your jars delivered" style announcement. */}
+                    <PayOrder o={o} onChange={() => { seen.current?.delete(o.id); void load(true); }} />
+                    <a className="pill pill--ghost" href={tel(o.contact)}><Icon.phone width={16} height={16} /> Call supplier</a>
                     {o.status === "pending" && <button className="pill pill--danger" onClick={() => cancel(o)}>Cancel request</button>}
                     {o.status === "delivered" && !o.rated && <button className="pill pill--orange" onClick={() => setRate(o)}><Icon.star width={16} height={16} /> Rate</button>}
                     {o.rated && <span className="status-pill status-pill--ok">Rated</span>}
