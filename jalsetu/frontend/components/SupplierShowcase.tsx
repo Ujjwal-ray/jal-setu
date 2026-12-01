@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import type { Filters, Loc, Supplier } from "@/lib/api";
-import { canOrder, deliveryText, km, rupee, stockText, tel, whatsapp } from "@/lib/format";
+import { canOrder, deliveryText, km, rupee, stockText, tel, timeOfDay, whatsapp } from "@/lib/format";
 import { Icon } from "./Icons";
 import RoundButton from "./RoundButton";
 
@@ -106,6 +106,7 @@ export default function SupplierShowcase({
               <h3 className="slide-name">
                 {s.business_name}
                 <span className="verified" title="Verified by JalSetu admin"><Icon.check width={16} height={16} /> Verified</span>
+                {!!s.wholesaler && <span className="wholesale" title="Checked by a JalSetu admin on a shop visit">Wholesaler</span>}
               </h3>
               <p className="slide-price">from {rupee(s.price)}<small> / jar</small></p>
               <p className="slide-desc">
@@ -115,6 +116,7 @@ export default function SupplierShowcase({
                 Serves {s.service_area || "nearby areas"}.
                 <br />
                 <span className={canOrder(s) ? "ok" : "bad"}>{stockText(s)}</span>
+                {s.open_since && s.closes_at != null && <> · closes {timeOfDay(s.closes_at)}</>}
                 {" · "}
                 {s.rating ? <>★ {s.rating} ({s.review_count} {s.review_count === 1 ? "review" : "reviews"})</> : "No ratings yet"}
               </p>
