@@ -1,7 +1,9 @@
 """Opening and closing the shop each day. A verified supplier opens their shop in the morning and closes it at night,
 typing their password each time and saying whether they have jars in stock. Customers see every verified shop, but
-can only order from one that is open. A shop left open closes by itself at midnight, India time, and the admin
-sees that it wasn't closed properly."""
+can only order from one that is open. A seller can give a usual closing time in their listing (suppliers.closes_at):
+customers see it, and the shop closes by itself then. A shop left open closes by itself at midnight, India time, and
+the admin sees that it wasn't closed properly. Whenever a shop closes, requests it hadn't answered yet are turned
+down, so those customers can order from another shop instead of waiting all night."""
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -27,14 +29,54 @@ def day_start(ts=None):
 
 
 def is_open(sid):
+    close_forgotten()
     return bool(db.query(f"SELECT 1 FROM shop_hours WHERE supplier_id = ? AND {OPEN_NOW}", (sid, day_start()), one=True))
 
 
+# still open from an earlier day: the seller forgot to close it
+FORGOTTEN = "closed IS NULL AND opened < :start"
+# ...and it opened before the seller's usual closing time on that day, so it should have closed then. This is only
+# noticed when someone next uses the site; on a quiet night that can be after midnight, and the shop must still count
+# as closed at its usual time, not as left open. (opened + :offset) % 86400: seconds after midnight it opened.
+FORGOTTEN_WITH_CLOSING = f"""{FORGOTTEN} AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = shop_hours.supplier_id
+    AND s.closes_at IS NOT NULL AND (shop_hours.opened + :offset) % 86400 < s.closes_at * 60)"""
+# open today, past the seller's usual closing time, and it opened before that time (one opened later stays open
+# until midnight): written for UPDATE shop_hours, and for a SELECT on shop_hours
+PAST_CLOSING = """closed IS NULL AND opened >= :start AND EXISTS (SELECT 1 FROM suppliers s
+    WHERE s.id = shop_hours.supplier_id AND s.closes_at IS NOT NULL
+    AND :start + s.closes_at * 60 <= :now AND shop_hours.opened < :start + s.closes_at * 60)"""
+# a request nobody answered yet, at a shop that isn't open any more
+UNANSWERED_AT_CLOSED = """status = 'pending' AND NOT EXISTS (SELECT 1 FROM shop_hours h
+    WHERE h.supplier_id = orders.supplier_id AND h.closed IS NULL AND h.opened >= :start)"""
+
+
 def close_forgotten():
-    """Close every shop still open from an earlier day, at the midnight that ended that day ('auto').
-    (opened + offset) % 86400 is how many seconds after midnight, India time, the shop opened."""
-    db.execute("""UPDATE shop_hours SET closed = opened - (opened + ?) % 86400 + 86400, closed_by = 'auto'
-                  WHERE closed IS NULL AND opened < ?""", (IST_OFFSET, day_start()))
+    """Bring every shop's opening and closing up to date. Called before anything that shows or uses whether a shop
+    is open (the search, ordering, the dashboards).
+    1. A shop still open from an earlier day closes at its usual closing time that day ('schedule'), if it has one
+       and opened before it; otherwise at the midnight that ended that day ('auto', "left open").
+       opened - (opened + offset) % 86400 is the midnight, India time, that began the day it opened.
+    2. A shop open past its usual closing time closes at that time ('schedule').
+    3. Requests still waiting for an answer at a shop that is now closed are turned down ('rejected').
+    Usually there's nothing to do, and one quick read finds that out, so ordinary page loads don't write."""
+    now = int(time.time())
+    p = {"start": day_start(now), "now": now, "offset": IST_OFFSET}
+    due = db.query(f"""SELECT EXISTS (SELECT 1 FROM shop_hours WHERE {FORGOTTEN})
+                           OR EXISTS (SELECT 1 FROM shop_hours WHERE {PAST_CLOSING})
+                           OR EXISTS (SELECT 1 FROM orders WHERE {UNANSWERED_AT_CLOSED}) due""", p, one=True)["due"]
+    if not due:
+        return
+    con = db.get()
+    with con:  # all three together
+        con.execute(f"""UPDATE shop_hours SET closed_by = 'schedule', closed = opened - (opened + :offset) % 86400
+                        + (SELECT s.closes_at FROM suppliers s WHERE s.id = shop_hours.supplier_id) * 60
+                        WHERE {FORGOTTEN_WITH_CLOSING}""", p)
+        con.execute(f"""UPDATE shop_hours SET closed = opened - (opened + :offset) % 86400 + 86400, closed_by = 'auto'
+                        WHERE {FORGOTTEN}""", p)
+        con.execute(f"""UPDATE shop_hours SET closed_by = 'schedule',
+                        closed = :start + (SELECT s.closes_at FROM suppliers s WHERE s.id = shop_hours.supplier_id) * 60
+                        WHERE {PAST_CLOSING}""", p)
+        con.execute(f"UPDATE orders SET status = 'rejected' WHERE {UNANSWERED_AT_CLOSED}", p)
 
 
 def _my_shop():
@@ -59,7 +101,11 @@ def _status(sid):
                         WHERE supplier_id = ? AND opened >= ? ORDER BY id""", (sid, start))
     left_open = db.query("SELECT 1 FROM shop_hours WHERE supplier_id = ? AND closed_by = 'auto' AND closed = ?",
                          (sid, start), one=True)
-    return dict(open=bool(today) and today[-1]["closed"] is None, today=today, left_open_last_night=bool(left_open))
+    closes_at = db.query("SELECT closes_at FROM suppliers WHERE id = ?", (sid,), one=True)["closes_at"]
+    # requests still waiting for an answer: closing the shop turns them down, so the seller is told first
+    waiting = db.query("SELECT COUNT(*) n FROM orders WHERE supplier_id = ? AND status = 'pending'", (sid,), one=True)["n"]
+    return dict(open=bool(today) and today[-1]["closed"] is None, today=today, left_open_last_night=bool(left_open),
+                closes_at=closes_at, waiting=waiting)
 
 
 @bp.get("/my-shop")
@@ -107,4 +153,7 @@ def close_shop():
                            (int(time.time()), in_stock, shop["id"])).rowcount:
             fail("Your shop isn't open", 409)
         con.execute("UPDATE products SET availability = ? WHERE supplier_id = ?", (in_stock, shop["id"]))
-    return jsonify(_status(shop["id"]))
+        # requests not answered yet are turned down now, so those customers can order elsewhere tonight
+        turned_down = con.execute("UPDATE orders SET status = 'rejected' WHERE supplier_id = ? AND status = 'pending'",
+                                  (shop["id"],)).rowcount
+    return jsonify(dict(_status(shop["id"]), turned_down=turned_down))
