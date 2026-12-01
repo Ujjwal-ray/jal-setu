@@ -9,6 +9,7 @@
     "art": "python ../tools/make_art.py"
   },
   "dependencies": {
+    "@supabase/supabase-js": "2.119.0",
     "leaflet": "1.9.4",
     "next": "16.4.5",
     "react": "19.3.1",
