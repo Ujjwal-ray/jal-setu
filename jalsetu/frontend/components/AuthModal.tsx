@@ -7,10 +7,16 @@ import Modal from "./Modal";
 import RoundButton from "./RoundButton";
 import SignupCode from "./SignupCode";
 
-/** What /register answers: a code was texted (sign-up step 1), or, with phone checks switched off, the new account. */
-type RegisterReply = { token?: string; user?: User; delivery?: "sms" | "console" };
+/** What /register answers: a code was emailed (sign-up step 1; sent_to is the address half hidden), or, with email
+ *  checks switched off, the new account. */
+type RegisterReply = { token?: string; user?: User; delivery?: "email" | "console"; sent_to?: string };
 
 export type AuthRequest = { phone?: string; message?: string; register?: boolean; onDone?: (u: User) => void };
+
+/** The site is open on this same computer (npm run dev), not online. The demo logins are only shown then. The admin's
+ *  password is never shown: a new database gets a random one, printed in the backend's terminal (backend/db.py). */
+const onOwnComputer = () =>
+  typeof window !== "undefined" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
 
 export default function AuthModal({
   req,
@@ -25,17 +31,23 @@ export default function AuthModal({
   const [forgot, setForgot] = useState(false);
   const [name, setName] = useState("");
   const [role, setRole] = useState<"user" | "supplier">("user");
+  const [jarPrice, setJarPrice] = useState(""); // suppliers only: every shop sets its own price
   const [phone, setPhone] = useState(req.phone || "");
+  const [email, setEmail] = useState(""); // sign-up only: where the 6-digit codes are sent
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [verify, setVerify] = useState<{ testMode: boolean } | null>(null); // sign-up waiting for the texted code
+  // sign-up waiting for the emailed code
+  const [verify, setVerify] = useState<{ testMode: boolean; sentTo: string } | null>(null);
 
-  /** Sign-up step 1, and "Send a new code": the server texts a code, and the box moves on to asking for it. */
+  /** Sign-up step 1, and "Send a new code": the server emails a code, and the box moves on to asking for it. */
   async function startSignup() {
-    const j = await api<RegisterReply>("/register", { method: "POST", body: { name, role, phone: phone.trim(), password } });
-    if (j.token && j.user) onDone(j.token, j.user); // phone checks are switched off on the server
-    else setVerify({ testMode: j.delivery === "console" });
+    const j = await api<RegisterReply>("/register", {
+      method: "POST",
+      body: { name, role, phone: phone.trim(), email: email.trim(), password, ...(role === "supplier" ? { jar_price: jarPrice } : {}) },
+    });
+    if (j.token && j.user) onDone(j.token, j.user); // email checks are switched off on the server
+    else setVerify({ testMode: j.delivery === "console", sentTo: j.sent_to || email.trim() });
   }
 
   async function submit(e?: React.FormEvent) {
@@ -63,6 +75,8 @@ export default function AuthModal({
       ) : verify ? (
         <SignupCode
           phone={phone.trim()}
+          sentTo={verify.sentTo}
+          password={password}
           testMode={verify.testMode}
           onResend={startSignup}
           onBack={() => setVerify(null)}
@@ -85,10 +99,24 @@ export default function AuthModal({
                   Supplier
                 </button>
               </div>
+              {role === "supplier" && (
+                <>
+                  <label className="wf-label" htmlFor="a-price">Your price for one 20 L jar (₹)</label>
+                  <input id="a-price" className="wf-input" type="number" inputMode="numeric" min={1} max={1000} step="any"
+                    placeholder="e.g. 40" value={jarPrice} onChange={(e) => setJarPrice(e.target.value)} required />
+                </>
+              )}
             </>
           )}
-          <label className="wf-label" htmlFor="a-phone">Phone number</label>
+          <label className="wf-label" htmlFor="a-phone">Phone number{register && <small> (you sign in with it)</small>}</label>
           <input id="a-phone" className="wf-input" value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" autoComplete="username" placeholder="10-digit mobile" required />
+          {register && (
+            <>
+              <label className="wf-label" htmlFor="a-email">Email <small>(we send your 6-digit codes here)</small></label>
+              <input id="a-email" className="wf-input" type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                autoComplete="email" inputMode="email" placeholder="name@gmail.com" required />
+            </>
+          )}
           <label className="wf-label" htmlFor="a-pass">Password</label>
           <input id="a-pass" className="wf-input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={register ? "new-password" : "current-password"} required />
           {err && <p className="form-err" role="alert">{err}</p>}
@@ -105,9 +133,9 @@ export default function AuthModal({
           <button type="button" className="link-btn" onClick={() => setRegister(!register)}>
             {register ? "I already have an account" : "New here? Create an account"}
           </button>
-          {!register && (
+          {!register && onOwnComputer() && (
             <p className="demo-hint">
-              Demo logins: customer <b>9000000001</b> / demo123 · supplier <b>9000000100</b> / supplier123 · admin <b>admin</b> / admin123
+              Demo logins (shown only on your own computer): customer <b>9000000001</b> / demo123 · supplier <b>9000000100</b> / supplier123
             </p>
           )}
         </form>
