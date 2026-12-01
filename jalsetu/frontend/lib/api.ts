@@ -1,4 +1,14 @@
-// Thin client for the Flask API. Next.js rewrites /api/* to the backend (see next.config.ts).
+// Thin client for JalSetu's server code, which runs on Supabase (supabase/functions/api). Every request goes straight
+// to it, with the signed-in person's Supabase token (lib/supabase.ts).
+import { SUPABASE_URL, supabase } from "./supabase";
+
+/** Where JalSetu's server code answers: https://<project>.supabase.co/functions/v1/api */
+export const API_BASE = SUPABASE_URL + "/functions/v1/api";
+
+/** Run the server code next to the database (NEXT_PUBLIC_SUPABASE_FUNCTION_REGION, e.g. ap-northeast-1), not next to
+ *  each visitor: one request asks the database many questions, and each would otherwise cross the sea and back. */
+const REGION = process.env.NEXT_PUBLIC_SUPABASE_FUNCTION_REGION || "";
+const inRegion = (path: string) => (REGION ? path + (path.includes("?") ? "&" : "?") + "forceFunctionRegion=" + REGION : path);
 
 export type Role = "user" | "supplier" | "admin";
 /** jar_price: the price of one 20 L jar a supplier gave when signing up (their shop listing starts with it). */
@@ -343,7 +353,25 @@ export function writeSession(token: string | null, user: User | null) {
   } catch {
     /* storage blocked: session lasts for this tab only */
   }
+  if (!(token && user)) {
+    // forget the Supabase sign-in too, once a sign-out request in flight has used it (so the server can end it)
+    void signingOut.then(() => supabase().auth.signOut({ scope: "local" })).catch(() => {});
+  }
 }
+
+let signingOut: Promise<unknown> = Promise.resolve();
+
+/** The person's current Supabase access token, renewed first if it ran out; null when nobody is signed in. */
+async function accessToken(): Promise<string | null> {
+  try {
+    const { data } = await supabase().auth.getSession();
+    return data.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+}
+
+type SessionReply = { session?: { access_token: string; refresh_token: string } };
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -372,12 +400,18 @@ function deviceId(): string | null {
 
 /** `timeoutMs`: give up after this long, so a request stuck on a bad connection can't block the next auto-refresh.
  *  `form`: send a form with a file in it instead of JSON. The browser then writes the Content-Type itself. */
-export async function api<T>(path: string, opt: { method?: string; body?: unknown; form?: FormData; timeoutMs?: number } = {}): Promise<T> {
-  const { token } = readSession();
+export function api<T>(path: string, opt: { method?: string; body?: unknown; form?: FormData; timeoutMs?: number } = {}): Promise<T> {
+  const reply = send<T>(path, opt);
+  if (path === "/logout") signingOut = reply.catch(() => {}); // writeSession(null) waits for it (see above)
+  return reply;
+}
+
+async function send<T>(path: string, opt: { method?: string; body?: unknown; form?: FormData; timeoutMs?: number }): Promise<T> {
+  const token = await accessToken();
   const device = deviceId();
   let r: Response;
   try {
-    r = await fetch("/api" + path, {
+    r = await fetch(API_BASE + inRegion(path), {
       method: opt.method || "GET",
       headers: {
         ...(opt.form ? {} : { "Content-Type": "application/json" }),
@@ -394,6 +428,13 @@ export async function api<T>(path: string, opt: { method?: string; body?: unknow
   if (!r.ok) {
     const fallback = r.status >= 500 ? "Can't reach the JalSetu server. Is the backend running?" : "Request failed";
     throw new ApiError((j as { error?: string }).error || fallback, r.status);
+  }
+  // signing in, signing up and setting a new password answer with a Supabase session: keep it, so the next requests
+  // carry its token and supabase-js keeps it fresh
+  const s = (j as SessionReply).session;
+  if (s?.access_token && s.refresh_token) {
+    const { error } = await supabase().auth.setSession({ access_token: s.access_token, refresh_token: s.refresh_token });
+    if (error) throw new ApiError("Can't reach the JalSetu server. Is the backend running?", 0);
   }
   return j as T;
 }
