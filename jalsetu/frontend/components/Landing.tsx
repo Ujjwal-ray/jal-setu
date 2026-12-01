@@ -36,6 +36,7 @@ export default function Landing() {
   const [activeId, setActiveId] = useState<number | null>(null);
   const [orderId, setOrderId] = useState<number | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
+  const [reload, setReload] = useState(0); // bumped when an order is refused because a shop changed (price, closed…)
 
   // every verified supplier around the location (form, certificates, call button, hero stats)
   useEffect(() => {
@@ -46,7 +47,7 @@ export default function Landing() {
         setError("");
       })
       .catch((e) => setError(e.message));
-  }, [loc]);
+  }, [loc, reload]);
 
   // the filtered set shown in the slider + map (debounced for typing)
   useEffect(() => {
@@ -105,7 +106,8 @@ export default function Landing() {
       <TopBar ribbon={ribbon} />
       <main>
         <Hero count={all.length || null} minPrice={minPrice} onOrder={() => scrollTo("order")} />
-        <RequestForm suppliers={all} selectedId={orderId} onSelect={setOrderId} locLabel={loc.label} />
+        <RequestForm suppliers={all} selectedId={orderId} onSelect={setOrderId} locLabel={loc.label}
+          onStale={() => setReload((n) => n + 1)} />
         <SupplierShowcase
           list={list}
           loading={loading}
