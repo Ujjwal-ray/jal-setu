@@ -1,0 +1,13 @@
+{
+  "name": "jalsetu-supabase-tests",
+  "private": true,
+  "type": "module",
+  "description": "Runs the same story against the old Flask backend and the new Supabase server code, and compares every answer.",
+  "scripts": {
+    "parity": "node parity.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@electric-sql/pglite-socket": "0.2.19"
+  }
+}
