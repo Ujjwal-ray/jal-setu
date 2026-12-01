@@ -538,31 +538,40 @@ A list of **tuples** (fixed little lists written with `( )`). The comment says w
 Five shops in Kolkata. The last has `verified = 0`, so customers can't see it until an admin verifies it.
 That's handy for demonstrating verification.
 
-### Lines 178–201: `seed_demo()`, fill an empty database
+### `seed_demo()`, fill an empty database
 
 ```python
-def seed_demo(path):
+DEMO_ADMIN_PASSWORDS = ("admin123",)
+
+def seed_demo(path, admin_password=None):
     con = connect(path)
     try:
         with con:
             if con.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
-                return
+                return None
 ```
 
+- `DEMO_ADMIN_PASSWORDS`: the password the demo admin **used to** get. It was written in the code (on GitHub,
+  for anyone to read), so it is kept here only so that `auth.py` can **refuse** it (see lesson 06).
 - Open the database and start a transaction.
-- If there's **at least one user already**, stop (`return`). Never add demo data to a database in use.
+- If there's **at least one user already**, stop (`return None`). Never add demo data to a database in use.
   (In Python, `0` counts as false and any other number as true.)
 
 ```python
             h = generate_password_hash
-            con.execute("INSERT INTO users(...) VALUES('Admin','admin',?,'admin')", (h("admin123"),))
+            admin_password = admin_password or secrets.token_urlsafe(9)
+            con.execute("INSERT INTO users(...) VALUES('Admin','admin',?,'admin')", (h(admin_password),))
             customer = con.execute("INSERT INTO users(...) VALUES('Demo Student','9000000001',?,'user')",
                                    (h("demo123"),)).lastrowid
 ```
 
 - `h = generate_password_hash`: a short nickname for the function (to save typing).
+- `admin_password or secrets.token_urlsafe(9)`: use the password we were given, or else make a **random** one,
+  about 12 letters and digits like `uMbULGbdgxUQ`. `secrets` is Python's module for random values that can't be
+  guessed.
 - Make the admin (login `admin`) and the demo customer. Keep the customer's new `id` in `customer`.
-- `(h("admin123"),)`: a tuple with **one** item. The trailing comma is what makes it a tuple.
+- `(h(admin_password),)`: a tuple with **one** item. The trailing comma is what makes it a tuple.
+- At the end, `seed_demo` **returns** the admin's password, so `init_app()` (below) can show it once.
 
 ```python
             supplier_pw = h("supplier123")
@@ -581,22 +590,35 @@ For each demo shop (`i` counts 0, 1, 2…):
    separate values. `d[9]` = verified.
 3. Make its **price** row: `d[6]` price, `d[7]` delivery charge, `d[8]` in stock.
 
-Lines 197–199 add two sample reviews (5 stars for shop 1, 4 stars for shop 2) so ratings show from the start.
+A verified demo shop also gets a row in `checked_details`: what an admin counts as checked, so a demo shop can't
+be moved or renamed unnoticed either. Then two sample reviews are added (5 stars for shop 1, 4 stars for shop 2)
+so ratings show from the start.
 
-### Lines 204–208: `init_app()`, what runs at start-up
+### `init_app()`, what runs at start-up
 
 ```python
 def init_app(app):
     migrate(app.config["DB_PATH"])
     if app.config["SEED_DEMO"]:
-        seed_demo(app.config["DB_PATH"])
+        chosen = os.environ.get("JALSETU_ADMIN_PASSWORD", "")
+        if chosen and (len(chosen) < 6 or chosen in DEMO_ADMIN_PASSWORDS):
+            app.logger.warning("JALSETU_ADMIN_PASSWORD is too short or is the old demo password: ...")
+            chosen = ""
+        password = seed_demo(app.config["DB_PATH"], chosen or None)
+        if password and not chosen:
+            app.logger.warning("Demo data added. Sign in as admin with the password %s . It is shown only now; ...", password)
     app.teardown_appcontext(close)
 ```
 
 Called once by `create_app()` when the backend starts:
 
 1. Bring the tables up to date.
-2. Add demo data if that setting is on (it is unless you set `JALSETU_SEED=0`).
+2. Add demo data if that setting is on (it is unless you set `JALSETU_SEED=0`, as the live site does).
+   - You may choose the demo admin's password with the setting `JALSETU_ADMIN_PASSWORD`. A password shorter
+     than 6 characters, or the old `admin123`, is ignored.
+   - Otherwise it's random, and it's printed **once** in the terminal. `%s` is a gap that `logger.warning`
+     fills with `password`. Next time the database already has accounts, so `seed_demo` returns `None` and
+     nothing is printed.
 3. Register `close` to run after every request.
 
 ---
